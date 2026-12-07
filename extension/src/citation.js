@@ -102,16 +102,27 @@ export function hasSource(source) {
   return !!(source.text || "").trim();
 }
 
-// What goes into the document. "running" = the quote as its own paragraph and
-// the citation under it; "bullets" = one bullet with the quote and citation.
-export function buildInsert(quote, citation, layout) {
+// What goes into the document for one passage. The citation is only passed in
+// for the first passage from a source; it goes on its own line above it.
+//   layout "running": the passage as a paragraph.
+//   layout "bullets": the passage as a bullet point.
+// A page number, if there is one, follows the passage: (p. 157).
+export function buildInsert({ quote, page, citation, layout }) {
   const q = String(quote || "").trim();
-  if (layout === "bullets") {
-    const text = `• “${q}” ${citation.text}`.trim();
-    const html = `<ul><li>“${esc(q)}” ${citation.html}</li></ul>`;
-    return { text, html };
+  const ref = page ? ` (p. ${String(page).trim()})` : "";
+  const cite = citation && citation.text ? citation : null;
+  let text = "";
+  let html = "";
+  if (cite) {
+    text += cite.text + "\n";
+    html += `<p>${cite.html}</p>`;
   }
-  const text = citation.text ? `${q}\n${citation.text}` : q;
-  const html = `<p>${esc(q)}</p>` + (citation.html ? `<p>${citation.html}</p>` : "");
+  if (layout === "bullets") {
+    text += `• ${q}${ref}`;
+    html += `<ul><li>${esc(q)}${esc(ref)}</li></ul>`;
+  } else {
+    text += `${q}${ref}`;
+    html += `<p>${esc(q)}${esc(ref)}</p>`;
+  }
   return { text, html };
 }

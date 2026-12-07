@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "marqit",
   "short_name": "marqit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Puts the text you highlight with the marqit pen into Google Docs, with the citation.",
   "minimum_chrome_version": "116",
   "action": {

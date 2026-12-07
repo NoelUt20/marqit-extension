@@ -52,19 +52,37 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 }
 .time { margin-left: auto; }
 
-/* Current capture */
-#current { display: flex; flex-direction: column; gap: 22px; }
-.quote {
-  margin: 0; font-size: 20px; line-height: 1.5; color: var(--text);
-  white-space: pre-wrap; overflow-wrap: anywhere;
-}
-.cite { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 18px; }
-.citation { text-align: left; font-size: 16px; line-height: 1.4; color: var(--text-2); }
-.citation:hover { color: var(--white); }
+/* Citation */
+.cite { display: flex; flex-direction: column; gap: 6px; }
+.cite-head { display: flex; align-items: baseline; justify-content: space-between; }
+.cite-head h2 { margin: 0; font-size: 13px; font-weight: 400; color: #7a7a7a; letter-spacing: .02em; }
+.cite-head .link { font-size: 14px; }
+.citation { margin: 0; font-size: 16px; line-height: 1.4; color: var(--text-2); }
 .citation.placeholder { color: var(--muted); }
 .style { position: relative; align-self: flex-start; font-size: 14px; color: #7a7a7a; }
 .style select { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
 .style:hover { color: #a0a0a0; }
+
+/* The line from the citation down and across to the transcribed text */
+.branch { position: relative; padding-left: 30px; margin-top: -10px; }
+.connector {
+  position: absolute; left: 6px; top: 0; width: 16px; height: 22px;
+  border-left: 1px solid #4a4a4a; border-bottom: 1px solid #4a4a4a; border-bottom-left-radius: 6px;
+}
+.quote {
+  margin: 10px 0 0; font-size: 20px; line-height: 1.5; font-style: italic; color: var(--text);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.empty { padding-top: 10px; }
+.empty p { margin: 0 0 8px; font-size: 16px; color: var(--muted); font-style: italic; }
+
+/* Page + insert state */
+.page-row { display: flex; align-items: center; gap: 14px; min-height: 34px; }
+.page { flex-direction: row; align-items: center; gap: 8px; font-size: 14px; color: #8a8a8a; }
+.page input { width: 64px; text-align: center; padding: 5px 6px; }
+.insert-state { margin-left: auto; font-size: 14px; color: #8a8a8a; }
+.insert-state.done { color: var(--text-2); }
+.page-row .link { font-size: 14px; }
 
 /* Source editor */
 .source { display: flex; flex-direction: column; gap: 10px; }
@@ -90,6 +108,7 @@ label.check input { width: auto; accent-color: #f5f5f5; }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn.small { height: 32px; padding: 0 16px; font-size: 14px; border-radius: 16px; }
 .link { font-size: 15px; color: #9a9a9a; }
+.link:disabled { opacity: .4; cursor: default; }
 .link:hover { color: var(--white); }
 .hint { margin: -10px 0 0; min-height: 1em; font-size: 13px; color: var(--muted); }
 .actions { display: flex; gap: 16px; align-items: center; }
@@ -102,11 +121,11 @@ label.check input { width: auto; accent-color: #f5f5f5; }
   border-radius: 6px; font-size: 14px; color: #9a9a9a; white-space: nowrap;
 }
 .switch button[aria-pressed="true"] { background: #333; color: #f0f0f0; }
-.icon {
-  margin-left: auto; width: 38px; height: 38px; border-radius: 8px; background: var(--surface);
-  display: flex; align-items: center; justify-content: center; color: #c4c4c4; flex-shrink: 0;
+.new {
+  margin-left: auto; display: flex; align-items: center; gap: 7px; height: 38px; padding: 0 12px;
+  border-radius: 8px; background: var(--surface); color: #c4c4c4; font-size: 14px; white-space: nowrap;
 }
-.icon:hover { color: var(--white); }
+.new:hover { color: var(--white); }
 
 /* Earlier */
 .earlier { border-top: 1px solid var(--line); padding-top: 18px; }
@@ -133,6 +152,7 @@ label.check input { width: auto; accent-color: #f5f5f5; }
 .sheet h2 { margin: 0; font-family: Inter, sans-serif; font-weight: 300; font-size: 18px; }
 .sheet h3 { margin: 0 0 10px; font-size: 14px; font-weight: 400; color: #7a7a7a; }
 .sheet section { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line); padding-top: 16px; }
+.settings { display: flex; flex-direction: column; gap: 22px; }
 .sheet section h3 { margin: 0; }
 .sheet p { margin: 0; font-size: 14px; }
 .sheet .link { align-self: flex-start; }

@@ -2,10 +2,15 @@
 // Nothing is sent anywhere.
 
 const DEFAULTS = {
-  captures: [], // newest first: { id, text, source, at }
+  captures: [], // newest first: { id, text, page, source, sourceId, at }
+  // The source you are reading now. `cited` turns true once its citation has
+  // gone into the document, so it is only inserted once.
+  source: null, // { id, kind, ...fields, cited }
   settings: {
     style: "Bluebook",
     layout: "running",
+    page: "",
+    autoInsert: true,
     bridgeOn: false,
     bridgeUrl: "http://127.0.0.1:8765",
   },
@@ -27,38 +32,46 @@ export async function saveSettings(patch) {
   return next;
 }
 
-export async function addCapture({ text, source, at }) {
-  const { captures } = await load();
-  // A new capture keeps the source of the one before it: you usually mark
-  // several passages in the same book.
-  // The page number is left out, since it is probably a different page.
-  let inherited = null;
-  if (!source && captures[0] && captures[0].source) {
-    const { pin, ...rest } = captures[0].source;
-    inherited = rest;
+// Replace the current source. isNew gives it a new id, so its citation is
+// inserted again before the next passage.
+export async function setSource(fields, { isNew = false } = {}) {
+  const { source } = await load();
+  const keep = !isNew && source && source.id;
+  const next = fields
+    ? { ...fields, id: keep ? source.id : crypto.randomUUID(), cited: keep ? !!source.cited : false }
+    : null;
+  await chrome.storage.local.set({ source: next });
+  return next;
+}
+
+export async function markCited(sourceId, cited) {
+  const { source } = await load();
+  if (source && source.id === sourceId) await chrome.storage.local.set({ source: { ...source, cited } });
+}
+
+export async function addCapture({ text, page, source, at }) {
+  const data = await load();
+  let current = data.source;
+  // Text from the bridge may say which source it is from.
+  if (source && source.kind) {
+    const same = current && sameSource(current, source);
+    if (!same) current = await setSource(strip(source), { isNew: true });
   }
   const capture = {
     id: crypto.randomUUID(),
     text: String(text).trim(),
-    source: source || inherited,
+    page: page != null && page !== "" ? String(page) : data.settings.page,
+    source: current ? strip(current) : null,
+    sourceId: current ? current.id : null,
     at: at || Date.now(),
   };
-  const next = [capture, ...captures].slice(0, MAX_CAPTURES);
-  await chrome.storage.local.set({ captures: next });
+  await chrome.storage.local.set({ captures: [capture, ...data.captures].slice(0, MAX_CAPTURES) });
   return capture;
 }
 
 export async function updateCapture(id, patch) {
   const { captures } = await load();
-  const next = captures.map((c) => (c.id === id ? { ...c, ...patch } : c));
-  await chrome.storage.local.set({ captures: next });
-}
-
-export async function bringToTop(id) {
-  const { captures } = await load();
-  const hit = captures.find((c) => c.id === id);
-  if (!hit) return;
-  await chrome.storage.local.set({ captures: [hit, ...captures.filter((c) => c.id !== id)] });
+  await chrome.storage.local.set({ captures: captures.map((c) => (c.id === id ? { ...c, ...patch } : c)) });
 }
 
 export async function clearCaptures() {
@@ -67,4 +80,17 @@ export async function clearCaptures() {
 
 export async function setBridgeCursor(n) {
   await chrome.storage.local.set({ bridgeCursor: n });
+}
+
+function sameSource(a, b) {
+  const x = strip(a), y = strip(b);
+  const keys = new Set([...Object.keys(x), ...Object.keys(y)]);
+  return [...keys].every((k) => String(x[k] ?? "") === String(y[k] ?? ""));
+}
+
+// Source fields without bookkeeping (and without a page: that is per passage).
+export function strip(source) {
+  if (!source) return null;
+  const { id, cited, pin, ...rest } = source;
+  return rest;
 }

@@ -17,73 +17,34 @@
     <span id="captureTime" class="time"></span>
   </header>
 
-  <section id="empty" class="empty" hidden>
-    <p>Nothing captured yet.</p>
-    <p class="muted">Highlight a line with the pen, or add text by hand in settings.</p>
-    <button type="button" id="emptyDemo" class="link">Try a demo capture</button>
+  <section class="cite" aria-labelledby="citeLabel">
+    <div class="cite-head">
+      <h2 id="citeLabel">Citation</h2>
+      <button type="button" id="edit" class="link">Edit</button>
+    </div>
+    <p id="citation" class="citation"></p>
+    <label class="style">
+      <span class="sr">Citation style</span>
+      <select id="style"></select>
+      <span id="styleLabel" aria-hidden="true"></span>
+    </label>
   </section>
 
-  <section id="current" hidden>
-    <p id="quote" class="quote" contenteditable="plaintext-only" spellcheck="false" aria-label="Captured text"></p>
-
-    <div class="cite">
-      <button type="button" id="citation" class="citation" title="Edit source"></button>
-      <label class="style">
-        <span class="sr">Citation style</span>
-        <select id="style"></select>
-        <span id="styleLabel" aria-hidden="true"></span>
-      </label>
+  <section class="branch" aria-label="Transcribed text">
+    <span class="connector" aria-hidden="true"></span>
+    <p id="quote" class="quote" contenteditable="plaintext-only" spellcheck="false" aria-label="Transcribed text"></p>
+    <div id="empty" class="empty" hidden>
+      <p>Highlight a passage with the pen and it appears here.</p>
+      <button type="button" id="emptyDemo" class="link">Try a demo</button>
     </div>
-
-    <form id="sourceForm" class="source" hidden>
-      <div class="row">
-        <label>Source
-          <select name="kind">
-            <option value="case">Case</option>
-            <option value="book">Book</option>
-            <option value="other">Other</option>
-          </select>
-        </label>
-      </div>
-      <div data-kind="case">
-        <label>Case name <input name="name" placeholder="Marbury v. Madison"></label>
-        <div class="row">
-          <label>Volume <input name="volume" placeholder="5"></label>
-          <label>Reporter <input name="reporter" placeholder="U.S."></label>
-          <label>First page <input name="firstPage" placeholder="137"></label>
-        </div>
-        <div class="row">
-          <label>Early reporter <input name="nominative" placeholder="1 Cranch"></label>
-          <label>Court <input name="court" placeholder=""></label>
-        </div>
-      </div>
-      <div data-kind="book">
-        <label>Author(s) <input name="authors" placeholder="H.L.A. Hart"></label>
-        <label>Title <input name="title" placeholder="The Concept of Law"></label>
-        <div class="row">
-          <label>Edition <input name="edition" placeholder="3"></label>
-          <label>Publisher <input name="publisher" placeholder="OUP"></label>
-        </div>
-      </div>
-      <div data-kind="other">
-        <label>Citation <input name="text" placeholder="Write the citation as it should appear"></label>
-      </div>
-      <div class="row" data-kind="case book">
-        <label>Year <input name="year" placeholder="1803"></label>
-        <label>Page <input name="pin" placeholder="157"></label>
-      </div>
-      <div class="actions">
-        <button type="submit" class="btn small">Save</button>
-        <button type="button" id="sourceCancel" class="link">Cancel</button>
-      </div>
-    </form>
-
-    <div class="insert">
-      <button type="button" id="insert" class="btn">Insert</button>
-      <button type="button" id="undo" class="link" hidden>Undo</button>
-    </div>
-    <p id="hint" class="hint" role="status"></p>
   </section>
+
+  <div class="page-row">
+    <label class="page">Page <input id="page" inputmode="numeric" autocomplete="off" aria-label="Page you are reading"></label>
+    <span id="insertState" class="insert-state" role="status"></span>
+    <button type="button" id="insert" class="btn small" hidden>Insert</button>
+    <button type="button" id="undo" class="link" hidden>Undo</button>
+  </div>
 
   <div class="controls">
     <span class="switch" role="group" aria-label="Layout">
@@ -96,8 +57,9 @@
         Running text
       </button>
     </span>
-    <button type="button" id="openSettings" class="icon" aria-label="Settings">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    <button type="button" id="newSource" class="new">
+      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5"/></svg>
+      New source
     </button>
   </div>
 
@@ -107,35 +69,78 @@
   </section>
 </main>
 
-<div id="settings" class="sheet" hidden>
+<div id="sheet" class="sheet" hidden>
   <div class="sheet-head">
-    <h2>Settings</h2>
-    <button type="button" id="closeSettings" class="link">Done</button>
+    <h2 id="sheetTitle">Citation</h2>
+    <button type="button" id="cancel" class="link">Cancel</button>
   </div>
 
-  <section>
-    <h3>Add text by hand</h3>
-    <textarea id="manualText" rows="4" placeholder="Paste or type a passage"></textarea>
-    <div class="actions">
-      <button type="button" id="manualAdd" class="btn small">Add</button>
-      <button type="button" id="demo" class="link">Demo capture</button>
+  <form id="sourceForm" class="source">
+    <label>Type
+      <select name="kind">
+        <option value="case">Case</option>
+        <option value="book">Book</option>
+        <option value="other">Other</option>
+      </select>
+    </label>
+    <div data-kind="case">
+      <label>Case name <input name="name" placeholder="Marbury v. Madison"></label>
+      <div class="row">
+        <label>Volume <input name="volume" placeholder="5"></label>
+        <label>Reporter <input name="reporter" placeholder="U.S."></label>
+        <label>First page <input name="firstPage" placeholder="137"></label>
+      </div>
+      <div class="row">
+        <label>Early reporter <input name="nominative" placeholder="1 Cranch"></label>
+        <label>Court <input name="court"></label>
+      </div>
     </div>
-  </section>
+    <div data-kind="book">
+      <label>Author(s) <input name="authors" placeholder="H.L.A. Hart"></label>
+      <label>Title <input name="title" placeholder="The Concept of Law"></label>
+      <div class="row">
+        <label>Edition <input name="edition" placeholder="3"></label>
+        <label>Publisher <input name="publisher" placeholder="OUP"></label>
+      </div>
+    </div>
+    <div data-kind="other">
+      <label>Source <input name="text" placeholder="Lecture notes, week 3"></label>
+    </div>
+    <div class="row" data-kind="case book">
+      <label>Year <input name="year" placeholder="1803"></label>
+    </div>
+    <div class="actions">
+      <button type="submit" class="btn small">Save</button>
+    </div>
+  </form>
 
-  <section>
-    <h3>Pen bridge</h3>
-    <p class="muted">Receives text from the DIY pen or any script on this computer. See the README.</p>
-    <label class="check"><input type="checkbox" id="bridgeOn"> Listen for the pen</label>
-    <label>Address <input id="bridgeUrl" spellcheck="false"></label>
-    <p id="bridgeState" class="muted"></p>
-  </section>
+  <div id="settings" class="settings">
+    <section>
+      <label class="check"><input type="checkbox" id="autoInsert"> Insert into the document automatically</label>
+    </section>
 
-  <section>
-    <h3>History</h3>
-    <button type="button" id="clear" class="link">Clear all captures</button>
-  </section>
+    <section>
+      <h3>Add text by hand</h3>
+      <textarea id="manualText" rows="3" placeholder="Paste or type a passage"></textarea>
+      <div class="actions">
+        <button type="button" id="manualAdd" class="btn small">Add</button>
+        <button type="button" id="demo" class="link">Demo</button>
+      </div>
+    </section>
 
-  <p class="muted small">marqit <span id="version"></span>. Everything stays in this browser.</p>
+    <section>
+      <h3>Pen bridge</h3>
+      <p class="muted">Receives text from the DIY pen or any script on this computer. See the README.</p>
+      <label class="check"><input type="checkbox" id="bridgeOn"> Listen for the pen</label>
+      <label>Address <input id="bridgeUrl" spellcheck="false"></label>
+      <p id="bridgeState" class="muted"></p>
+    </section>
+
+    <section>
+      <button type="button" id="clear" class="link">Clear all captures</button>
+      <p class="muted small">marqit <span id="version"></span>. Everything stays in this browser.</p>
+    </section>
+  </div>
 </div>
 
 <script type="module" src="sidepanel.js"></script>

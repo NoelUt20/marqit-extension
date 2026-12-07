@@ -17,31 +17,35 @@ Works in Chrome 116 or newer, and in other Chromium browsers with side panels (E
 
 ## Use it
 
-1. Open a Google Doc and click where the quote should go.
+1. Open a Google Doc and click where your notes should go.
 2. Open the marqit side panel.
-3. Get some text in (see below). It appears as the large quote. Click it to fix any typos.
-4. Click the citation to set the source (case, book or other), and pick **Bluebook**, **OSCOLA** or **APA** under it.
-5. Choose **Bullet points** or **Running text**, then click **Insert**.
+3. Click **Edit** next to **Citation** (or **New source**) and fill in what you're reading: a case, a book, or anything else. Pick **Bluebook**, **OSCOLA** or **APA** under the citation.
+4. Type the page you're on in the **Page** box.
+5. Highlight with the pen. The passage appears under the citation in italics and goes straight into the doc, as a bullet point or running text depending on the switch.
 
-Earlier captures are listed at the bottom. Click one to use it again. A new capture keeps the source of the one before it (without the page number), since you usually mark several passages in the same book.
+The full citation goes into the doc once, above the first passage from that source. Every passage after it just gets the page, like `(p. 157)`. Starting a **New source** inserts the new citation before its first passage.
+
+**Undo** takes the last insert back out. Click a passage under **Earlier** to insert it again. Click the italic text to fix a typo before you insert it again.
+
+Prefer to insert by hand? Turn off **Insert into the document automatically** under Edit, and an **Insert** button appears instead.
 
 ## What is real and what is simulated
 
 | Part | Status |
 | --- | --- |
-| Side panel, history, editing the quote and source | Real |
+| Side panel, citation, page box, history, editing | Real |
 | Citations (Bluebook, OSCOLA, APA) | Real, but simplified: reported cases and books only. Check them against the guide. |
-| Insert into Google Docs | Real, experimental. marqit hands Docs a paste at your cursor. Google has no official way to do this, so it may break if Docs changes. The text is always on your clipboard too, so Cmd/Ctrl+V works as a fallback. |
+| Automatic insert into Google Docs | Real, experimental. marqit hands Docs a paste at your cursor as each passage arrives (while the panel is open). Google has no official way to do this, so it may break if Docs changes. The text is always on your clipboard too, so Cmd/Ctrl+V works as a fallback. |
 | Undo | Experimental. Sends Cmd/Ctrl+Z to the doc. |
-| Other sites (Word online, Notion, email) | Copy only: click Insert, then paste. |
+| Other sites (Word online, Notion, email) | Copy only: each passage is put on the clipboard, then you paste. |
 | "Demo pen" and its 82% battery | Simulated, with sample passages from *Marbury v. Madison*. The pinpoint pages in the demo are placeholders. |
 | The pen itself | Not built yet. Text comes in by hand or through the pen bridge. |
 | Recognising which book a passage is from | Not built. You set the source yourself. |
 
 ## Getting text in
 
-- **Demo:** Settings (gear) → **Demo capture**, or **Try a demo capture** when the panel is empty.
-- **By hand:** Settings → **Add text by hand**, paste a passage, **Add**.
+- **Demo:** **Try a demo** when the panel is empty, or Edit → **Demo**.
+- **By hand:** Edit → **Add text by hand**, paste a passage, **Add**.
 - **Pen bridge:** for the DIY prototype or any script on your computer. See below.
 
 ### Pen bridge
@@ -52,7 +56,7 @@ Earlier captures are listed at the bottom. Click one to use it again. A new capt
 python3 bridge/marqit_bridge.py
 ```
 
-Then in the side panel: Settings → **Listen for the pen**. The status line changes to "Pen connected".
+Then in the side panel: Edit → **Listen for the pen**. The status line changes to "Pen connected".
 
 Type a line in the bridge's terminal and press Enter to send it, or send text from another program:
 
@@ -72,6 +76,7 @@ requests.post("http://127.0.0.1:8765/capture", json={"text": text, "battery": 80
 Optional JSON fields:
 
 - `battery`: 0 to 100, shown in the panel.
+- `page`: the page number. Without it, the Page box is used.
 - `source`: the citation details, for example
   `{"kind": "case", "name": "Marbury v. Madison", "volume": "5", "reporter": "U.S.", "nominative": "1 Cranch", "firstPage": "137", "pin": "157", "year": "1803"}`
   or `{"kind": "book", "authors": "H.L.A. Hart", "title": "The Concept of Law", "edition": "3", "publisher": "OUP", "year": "2012", "pin": "94"}`
@@ -101,14 +106,14 @@ scripts/build-zip.sh   builds dist/marqit-extension-<version>.zip
 
 After changing files, click the reload arrow on marqit in `chrome://extensions`.
 
-In the side panel's DevTools console you can also call `marqit.receive("text", source)`.
+In the side panel's DevTools console you can also call `marqit.receive("text", { page, source })`.
 
 ### Making a release
 
 Bump `version` in `extension/manifest.json`, then push a tag:
 
 ```sh
-git tag v0.1.0 && git push origin v0.1.0
+git tag v0.2.0 && git push origin v0.2.0
 ```
 
 The Release workflow builds the zip and attaches it to a GitHub Release.

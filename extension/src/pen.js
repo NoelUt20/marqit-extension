@@ -8,9 +8,9 @@
 //                      polls it while it is open. This is the hook the real pen
 //                      will use later.
 //
-// All three end in the same call: receiveCapture(text, source).
+// All three end in the same call: receiveCapture(text, { page, source }).
 
-import { addCapture, load, setBridgeCursor } from "./store.js";
+import { addCapture, load, saveSettings, setBridgeCursor } from "./store.js";
 
 export const MARBURY = {
   kind: "case",
@@ -19,7 +19,6 @@ export const MARBURY = {
   reporter: "U.S.",
   nominative: "1 Cranch",
   firstPage: "137",
-  pin: "157",
   year: "1803",
 };
 
@@ -50,15 +49,18 @@ const DEMO = [
 
 let demoIndex = 0;
 
-export async function receiveCapture(text, source) {
+// page and source are optional: without them the page box and the current
+// source are used.
+export async function receiveCapture(text, { page, source } = {}) {
   if (!text || !String(text).trim()) return null;
-  return addCapture({ text, source });
+  return addCapture({ text, page, source });
 }
 
 export async function demoCapture() {
   const d = DEMO[demoIndex % DEMO.length];
   demoIndex += 1;
-  return receiveCapture(d.text, { ...MARBURY, pin: d.pin });
+  await saveSettings({ page: d.pin }); // as if you had typed the page
+  return receiveCapture(d.text, { page: d.pin, source: MARBURY });
 }
 
 // ---- Pen bridge -----------------------------------------------------------
@@ -83,7 +85,7 @@ async function pollOnce(onChange) {
       await setBridgeCursor(0);
     }
     for (const c of body.captures || []) {
-      await receiveCapture(c.text, c.source || null);
+      await receiveCapture(c.text, { page: c.page, source: c.source });
       await setBridgeCursor(c.id);
       changed = true;
     }

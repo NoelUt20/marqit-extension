@@ -17,7 +17,7 @@ Send text from another program (for example the DIY prototype's OCR script):
     # Python
     requests.post("http://127.0.0.1:8765/capture", json={"text": text, "battery": 80})
 
-Optional fields in the JSON: "source" (see README), "battery" (0-100, shown in the panel).
+Optional fields in the JSON: "page", "source" (see README), "battery" (0-100, shown in the panel).
 
 Only uses the Python standard library.
 """
@@ -30,12 +30,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 LOCK = threading.Lock()
-CAPTURES = []          # [{id, text, at, source?}]
+CAPTURES = []          # [{id, text, at, page?, source?}]
 PEN = {"connected": True, "battery": None}
 MAX_KEEP = 500
 
 
-def add_capture(text, source=None):
+def add_capture(text, source=None, page=None):
     text = " ".join(str(text).split())
     if not text:
         return None
@@ -44,6 +44,8 @@ def add_capture(text, source=None):
         item = {"id": cid, "text": text, "at": int(time.time() * 1000)}
         if isinstance(source, dict):
             item["source"] = source
+        if page not in (None, ""):
+            item["page"] = str(page)
         CAPTURES.append(item)
         del CAPTURES[:-MAX_KEEP]
     return item
@@ -100,7 +102,7 @@ class Handler(BaseHTTPRequestHandler):
                 PEN["battery"] = max(0, min(100, float(body["battery"])))
             except (TypeError, ValueError):
                 pass
-        item = add_capture(body.get("text", ""), body.get("source"))
+        item = add_capture(body.get("text", ""), body.get("source"), body.get("page"))
         if not item:
             self._send(400, {"error": "text is empty"})
             return
