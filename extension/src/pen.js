@@ -10,7 +10,7 @@
 //
 // All three end in the same call: receiveCapture(text, { page, source }).
 
-import { addCapture, load, saveSettings, setBridgeCursor } from "./store.js";
+import { addCapture, load, setBridgeCursor } from "./store.js";
 
 export const MARBURY = {
   kind: "case",
@@ -59,7 +59,6 @@ export async function receiveCapture(text, { page, source } = {}) {
 export async function demoCapture() {
   const d = DEMO[demoIndex % DEMO.length];
   demoIndex += 1;
-  await saveSettings({ page: d.pin }); // as if you had typed the page
   return receiveCapture(d.text, { page: d.pin, source: MARBURY });
 }
 

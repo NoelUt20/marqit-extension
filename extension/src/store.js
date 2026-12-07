@@ -8,6 +8,7 @@ const DEFAULTS = {
   source: null, // { id, kind, ...fields, cited }
   settings: {
     style: "Bluebook",
+    theme: "dark",
     layout: "running",
     page: "",
     autoInsert: true,
@@ -57,10 +58,13 @@ export async function addCapture({ text, page, source, at }) {
     const same = current && sameSource(current, source);
     if (!same) current = await setSource(strip(source), { isNew: true });
   }
+  const hasPage = page != null && page !== "";
+  // A page sent with the text (the pen, the demo) becomes the page in the box.
+  if (hasPage && String(page) !== data.settings.page) await saveSettings({ page: String(page) });
   const capture = {
     id: crypto.randomUUID(),
     text: String(text).trim(),
-    page: page != null && page !== "" ? String(page) : data.settings.page,
+    page: hasPage ? String(page) : data.settings.page,
     source: current ? strip(current) : null,
     sourceId: current ? current.id : null,
     at: at || Date.now(),

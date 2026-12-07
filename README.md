@@ -1,8 +1,8 @@
-# marqit for Chrome
+# MarqIt for Chrome
 
-The marqit pen reads what you highlight on paper. This Chrome extension receives that text in a side panel, adds the citation, and puts it into your Google Doc.
+The MarqIt pen reads what you highlight on paper. This Chrome extension receives that text in a side panel, adds the citation, and puts it into your Google Doc.
 
-![marqit side panel](docs/panel.png)
+![MarqIt side panel](docs/panel.png)
 
 ## Install
 
@@ -11,14 +11,14 @@ The marqit pen reads what you highlight on paper. This Chrome extension receives
 2. In Chrome, go to `chrome://extensions`.
 3. Turn on **Developer mode** (top right).
 4. Click **Load unpacked** and choose the unzipped folder (the one with `manifest.json` in it).
-5. Pin marqit from the puzzle-piece menu, then click its icon to open the side panel.
+5. Pin MarqIt from the puzzle-piece menu, then click its icon to open the side panel.
 
 Works in Chrome 116 or newer, and in other Chromium browsers with side panels (Edge, Brave, Arc).
 
 ## Use it
 
 1. Open a Google Doc and click where your notes should go.
-2. Open the marqit side panel.
+2. Open the MarqIt side panel.
 3. Click **Edit** next to **Citation** (or **New source**) and fill in what you're reading: a case, a book, or anything else. Pick **Bluebook**, **OSCOLA** or **APA** under the citation.
 4. Type the page you're on in the **Page** box.
 5. Highlight with the pen. The passage appears under the citation in italics and goes straight into the doc, as a bullet point or running text depending on the switch.
@@ -26,6 +26,8 @@ Works in Chrome 116 or newer, and in other Chromium browsers with side panels (E
 The full citation goes into the doc once, above the first passage from that source. Every passage after it just gets the page, like `(p. 157)`. Starting a **New source** inserts the new citation before its first passage.
 
 **Undo** takes the last insert back out. Click a passage under **Earlier** to insert it again. Click the italic text to fix a typo before you insert it again.
+
+The sun/moon button at the top switches between light and dark mode.
 
 Prefer to insert by hand? Turn off **Insert into the document automatically** under Edit, and an **Insert** button appears instead.
 

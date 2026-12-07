@@ -45,8 +45,19 @@ function renderStatus() {
   else el.bridgeState.textContent = b.reachable ? "Listening. The bridge is running." : "Can’t reach the bridge at this address.";
 }
 
+function applyTheme(theme) {
+  const light = theme === "light";
+  document.documentElement.dataset.theme = light ? "light" : "dark";
+  $("iconSun").toggleAttribute("hidden", light);   // the sun switches to light mode
+  $("iconMoon").toggleAttribute("hidden", !light); // the moon switches back to dark
+  const label = light ? "Switch to dark mode" : "Switch to light mode";
+  $("theme").setAttribute("aria-label", label);
+  $("theme").title = label;
+}
+
 function render() {
   const { source, settings } = state;
+  applyTheme(settings.theme);
   const [cur, ...rest] = state.captures;
 
   // Citation
@@ -258,6 +269,11 @@ $("edit").addEventListener("click", () => openSheet("edit"));
 $("newSource").addEventListener("click", () => openSheet("new"));
 
 // ---- Wiring ---------------------------------------------------------------
+
+$("theme").addEventListener("click", async () => {
+  await store.saveSettings({ theme: state.settings.theme === "light" ? "dark" : "light" });
+  await refresh();
+});
 
 for (const s of STYLES) el.style.add(new Option(s, s));
 el.style.addEventListener("change", async () => {
