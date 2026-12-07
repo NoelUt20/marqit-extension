@@ -90,9 +90,12 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 
 /* Citation */
 .cite { display: flex; flex-direction: column; gap: 6px; }
-.cite-head { display: flex; align-items: baseline; justify-content: space-between; }
+.cite-head { display: flex; align-items: center; justify-content: space-between; }
 .cite-head h2 { margin: 0; font-size: 13px; font-weight: 400; color: var(--label); letter-spacing: .02em; }
-.cite-head .link { font-size: 14px; }
+.cite-head .link {
+  font-size: 13px; color: var(--text); padding: 3px 12px; border: 1px solid var(--text); border-radius: 7px;
+}
+.cite-head .link:hover { background: var(--text); color: var(--bg); }
 .citation { margin: 0; font-size: 16px; line-height: 1.4; color: var(--text-2); }
 .citation.placeholder { color: var(--muted); }
 .style { position: relative; align-self: flex-start; font-size: 14px; color: var(--label); }
