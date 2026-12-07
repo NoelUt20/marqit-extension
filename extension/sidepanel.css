@@ -70,7 +70,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
   border-left: 1px solid #4a4a4a; border-bottom: 1px solid #4a4a4a; border-bottom-left-radius: 6px;
 }
 .quote {
-  margin: 10px 0 0; font-size: 20px; line-height: 1.5; font-style: italic; color: var(--text);
+  margin: 10px 0 0; font-size: 17px; line-height: 1.5; font-style: italic; color: var(--text);
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .empty { padding-top: 10px; }
