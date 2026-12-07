@@ -4,25 +4,40 @@ import { demoCapture, receiveCapture, startBridge, stopBridge, bridgeStatus } fr
 
 const $ = (id) => document.getElementById(id);
 const el = {
+  tabs: $("tabs"), sections: $("sections"), tpl: $("sectionTpl"),
   penStatus: $("penStatus"), battery: $("battery"), batteryText: $("batteryText"), batteryFill: $("batteryFill"),
-  captureTime: $("captureTime"), citation: $("citation"), style: $("style"), styleLabel: $("styleLabel"),
-  quote: $("quote"), empty: $("empty"), page: $("page"), insertState: $("insertState"),
-  insert: $("insert"), undo: $("undo"), earlierWrap: $("earlierWrap"), earlier: $("earlier"),
+  captureTime: $("captureTime"), insertState: $("insertState"), insert: $("insert"), undo: $("undo"),
   sheet: $("sheet"), sheetTitle: $("sheetTitle"), sourceForm: $("sourceForm"),
   autoInsert: $("autoInsert"), bridgeOn: $("bridgeOn"), bridgeUrl: $("bridgeUrl"), bridgeState: $("bridgeState"),
 };
 
-let state = { captures: [], source: null, settings: {} };
+let state = { sources: [], activeId: null, captures: [], settings: {} };
 let usedDemo = false;
 let seenTop = null;        // newest capture already handled, so old ones are not re-inserted
-let lastInsert = null;     // { captureId, citedNow, ok }
+let lastInsert = null;     // { captureId, sourceId, citedNow, ok }
 let queue = Promise.resolve();
 
 const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const isMac = /Mac/.test(navigator.platform);
 const key = (k) => (isMac ? `⌘${k}` : `Ctrl+${k}`);
+const make = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+};
 
 // ---- Rendering ------------------------------------------------------------
+
+function applyTheme(theme) {
+  const light = theme === "light";
+  document.documentElement.dataset.theme = light ? "light" : "dark";
+  $("iconSun").toggleAttribute("hidden", light);   // the sun switches to light mode
+  $("iconMoon").toggleAttribute("hidden", !light); // the moon switches back to dark
+  const label = light ? "Switch to dark mode" : "Switch to light mode";
+  $("theme").setAttribute("aria-label", label);
+  $("theme").title = label;
+}
 
 function renderStatus() {
   const b = bridgeStatus();
@@ -45,72 +60,136 @@ function renderStatus() {
   else el.bridgeState.textContent = b.reachable ? "Listening. The bridge is running." : "Can’t reach the bridge at this address.";
 }
 
-function applyTheme(theme) {
-  const light = theme === "light";
-  document.documentElement.dataset.theme = light ? "light" : "dark";
-  $("iconSun").toggleAttribute("hidden", light);   // the sun switches to light mode
-  $("iconMoon").toggleAttribute("hidden", !light); // the moon switches back to dark
-  const label = light ? "Switch to dark mode" : "Switch to light mode";
-  $("theme").setAttribute("aria-label", label);
-  $("theme").title = label;
+function renderTabs() {
+  el.tabs.replaceChildren(
+    ...state.sources.map((src) => {
+      const tab = make("div", "tab");
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", String(src.id === state.activeId));
+      tab.tabIndex = 0;
+      tab.title = store.tabTitle(src);
+      tab.append(make("span", "name", store.tabTitle(src)));
+      tab.addEventListener("click", async () => { await store.setActive(src.id); await refresh(); });
+      tab.addEventListener("keydown", async (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); await store.setActive(src.id); await refresh(); }
+      });
+      if (state.sources.length > 1) {
+        const x = make("button", "close");
+        x.type = "button";
+        x.setAttribute("aria-label", `Close ${store.tabTitle(src)}`);
+        x.innerHTML = '<svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4"/></svg>';
+        x.addEventListener("click", async (e) => { e.stopPropagation(); await store.closeSource(src.id); await refresh(); });
+        tab.append(x);
+      }
+      return tab;
+    })
+  );
+  const sel = el.tabs.querySelector('[aria-selected="true"]');
+  if (sel) sel.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function renderSections() {
+  const src = store.active(state);
+  const { settings } = state;
+  const focused = document.activeElement;
+  const keepFocus = focused && focused.classList.contains("page-input") ? focused.dataset.section : null;
+  const newest = state.captures[0];
+  el.captureTime.textContent = newest ? clock(newest.at) : "";
+
+  if (!src) { el.sections.replaceChildren(); return; }
+  const cite = hasSource(src.fields) ? formatCitation(src.fields, settings.style) : null;
+  const mine = state.captures.filter((c) => c.sourceId === src.id).reverse(); // oldest first
+
+  el.sections.replaceChildren(
+    ...src.sections.map((sec, i) => {
+      const isLast = i === src.sections.length - 1;
+      const box = el.tpl.content.firstElementChild.cloneNode(true);
+
+      const c = box.querySelector(".citation");
+      if (cite) c.innerHTML = cite.html;
+      else { c.textContent = "No source yet. Click Edit to add one."; c.classList.add("placeholder"); }
+      box.querySelector(".edit").addEventListener("click", () => openSheet("edit"));
+
+      const select = box.querySelector("select");
+      for (const s of STYLES) select.add(new Option(s, s));
+      select.value = settings.style;
+      select.addEventListener("change", async () => { await store.saveSettings({ style: select.value }); await refresh(); });
+      box.querySelector(".style-label").textContent = `${settings.style} ▾`;
+
+      // Passages in this section
+      const items = mine.filter((x) => x.sectionId === sec.id);
+      const tree = box.querySelector(".tree");
+      tree.replaceChildren(
+        ...items.map((cap) => {
+          const li = make("li");
+          if (cap === mine[mine.length - 1]) {
+            const q = make("p", "quote", cap.text);
+            q.contentEditable = "plaintext-only";
+            q.spellcheck = false;
+            q.setAttribute("aria-label", "Transcribed text");
+            q.addEventListener("blur", async () => {
+              const text = q.textContent.trim();
+              if (text && text !== cap.text) { await store.updateCapture(cap.id, { text }); await refresh(); }
+            });
+            li.append(q);
+          } else {
+            const b = make("button", "older", cap.text);
+            b.type = "button";
+            b.title = "Insert again";
+            if (cap.page && cap.page !== sec.page) b.append(make("span", "p", `p. ${cap.page}`));
+            b.addEventListener("click", () => enqueueInsert(cap));
+            li.append(b);
+          }
+          return li;
+        })
+      );
+      box.querySelector(".empty").hidden = !(isLast && items.length === 0);
+      box.querySelector(".demo").addEventListener("click", runDemo);
+
+      // Page
+      const input = box.querySelector(".page-input");
+      input.value = sec.page || "";
+      input.dataset.section = sec.id;
+      input.setAttribute("aria-label", "Page you are reading");
+      input.addEventListener("input", () => store.setSectionPage(src.id, sec.id, input.value.trim()));
+      const np = box.querySelector(".new-page");
+      if (isLast) np.addEventListener("click", async () => {
+        await store.addSection(src.id);
+        state = await store.load();
+        render();
+        focusLastPage();
+      });
+      else np.remove();
+      return box;
+    })
+  );
+  if (keepFocus) {
+    const again = el.sections.querySelector(`.page-input[data-section="${keepFocus}"]`);
+    if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
+  }
+}
+
+function focusLastPage() {
+  const inputs = el.sections.querySelectorAll(".page-input");
+  const last = inputs[inputs.length - 1];
+  if (last) { last.focus(); last.scrollIntoView({ block: "nearest" }); }
 }
 
 function render() {
-  const { source, settings } = state;
+  const { settings } = state;
   applyTheme(settings.theme);
-  const [cur, ...rest] = state.captures;
+  renderTabs();
+  renderSections();
 
-  // Citation
-  if (hasSource(source)) {
-    el.citation.innerHTML = formatCitation(source, settings.style).html;
-    el.citation.classList.remove("placeholder");
-  } else {
-    el.citation.textContent = "No source yet. Click Edit to add one.";
-    el.citation.classList.add("placeholder");
-  }
-  el.styleLabel.textContent = `${settings.style} ▾`;
-  el.style.value = settings.style;
-
-  // Transcribed text
-  el.quote.hidden = !cur;
-  el.empty.hidden = !!cur;
-  el.captureTime.textContent = cur ? clock(cur.at) : "";
-  if (cur && document.activeElement !== el.quote) el.quote.textContent = cur.text;
-
-  // Page box
-  if (document.activeElement !== el.page) el.page.value = settings.page || "";
-
-  // Insert state
-  const manual = !settings.autoInsert;
-  el.insert.hidden = !manual || !cur;
-  const mine = lastInsert && cur && lastInsert.captureId === cur.id;
+  const cur = state.captures[0];
+  el.insert.hidden = settings.autoInsert || !cur;
+  const mine = lastInsert && cur && lastInsert.captureId === cur.id && lastInsert.sourceId === state.activeId;
   el.undo.hidden = !(mine && lastInsert.ok);
   if (!mine) setInsertState("");
 
   document.querySelectorAll("[data-layout]").forEach((b) => {
     b.setAttribute("aria-pressed", String(b.dataset.layout === settings.layout));
   });
-
-  // Earlier
-  el.earlierWrap.hidden = rest.length === 0;
-  el.earlier.replaceChildren(
-    ...rest.slice(0, 5).map((c) => {
-      const li = document.createElement("li");
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.title = "Insert again";
-      const t = document.createElement("span");
-      t.className = "t";
-      t.textContent = c.text;
-      const at = document.createElement("span");
-      at.className = "at";
-      at.textContent = c.page ? `p. ${c.page}` : clock(c.at);
-      btn.append(t, at);
-      btn.addEventListener("click", () => enqueueInsert(c));
-      li.append(btn);
-      return li;
-    })
-  );
 }
 
 function setInsertState(text, done = false) {
@@ -118,15 +197,27 @@ function setInsertState(text, done = false) {
   el.insertState.classList.toggle("done", done);
 }
 
+let refreshing = false;
+let again = false;
 async function refresh() {
-  state = await store.load();
-  render();
-  renderStatus();
-  // A new passage arrived while the panel is open: put it in the document.
-  const top = state.captures[0];
-  if (top && top.id !== seenTop) {
-    seenTop = top.id;
-    if (state.settings.autoInsert) enqueueInsert(top);
+  // Typing in a page box saves on every key; don't rebuild the box under the cursor.
+  if (refreshing) { again = true; return; }
+  refreshing = true;
+  try {
+    state = await store.load();
+    if (!state.sources.length) { await store.addSource(null); state = await store.load(); }
+    const typing = document.activeElement && document.activeElement.classList.contains("page-input");
+    if (!typing) render(); else { renderTabs(); }
+    renderStatus();
+    // A new passage arrived while the panel is open: put it in the document.
+    const top = state.captures[0];
+    if (top && top.id !== seenTop) {
+      seenTop = top.id;
+      if (state.settings.autoInsert) enqueueInsert(top);
+    }
+  } finally {
+    refreshing = false;
+    if (again) { again = false; refresh(); }
   }
 }
 
@@ -156,7 +247,7 @@ async function sendToTab(tab, msg) {
   try {
     return await chrome.tabs.sendMessage(tab.id, msg);
   } catch {
-    // The tab was open before marqit was installed: add the script now.
+    // The tab was open before MarqIt was installed: add the script now.
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content/docs.js"] });
     return chrome.tabs.sendMessage(tab.id, msg);
   }
@@ -168,11 +259,12 @@ function enqueueInsert(capture) {
 }
 
 async function insertCapture(capture) {
-  const { source, settings } = await store.load();
+  const data = await store.load();
+  const src = data.sources.find((s) => s.id === capture.sourceId);
   // The full citation goes in once, before the first passage from a source.
-  const citeNow = !!(source && capture.sourceId === source.id && !source.cited && hasSource(source));
-  const citation = citeNow ? formatCitation(store.strip(source), settings.style) : null;
-  const payload = buildInsert({ quote: capture.text, page: capture.page, citation, layout: settings.layout });
+  const citeNow = !!(src && !src.cited && hasSource(src.fields));
+  const citation = citeNow ? formatCitation(src.fields, data.settings.style) : null;
+  const payload = buildInsert({ quote: capture.text, page: capture.page, citation, layout: data.settings.layout });
 
   const copied = await copyToClipboard(payload);
   const tab = await activeDocsTab();
@@ -180,10 +272,9 @@ async function insertCapture(capture) {
   if (tab) {
     try { const res = await sendToTab(tab, { type: "marqit-insert", ...payload }); ok = !!(res && res.ok); } catch { ok = false; }
   }
-  if (citeNow && (ok || copied)) await store.markCited(source.id, true);
-  lastInsert = { captureId: capture.id, citedNow: citeNow, ok };
-  state = await store.load();
-  render();
+  if (citeNow && (ok || copied)) await store.markCited(src.id, true);
+  lastInsert = { captureId: capture.id, sourceId: capture.sourceId, citedNow: citeNow, ok };
+  await refresh();
 
   if (ok) setInsertState("Inserted", true);
   else if (copied) setInsertState(tab ? `Copied. Press ${key("V")} in the doc.` : `Copied. Open a Google Doc and press ${key("V")}.`);
@@ -217,13 +308,13 @@ async function undo() {
     } catch { ok = false; }
   }
   // If the citation went in with this passage, it was undone too.
-  if (lastInsert && lastInsert.citedNow && state.source) await store.markCited(state.source.id, false);
+  if (lastInsert && lastInsert.citedNow) await store.markCited(lastInsert.sourceId, false);
   lastInsert = null;
   el.undo.hidden = true;
   setInsertState(ok ? "Undone" : `Press ${key("Z")} in the doc to undo.`);
 }
 
-// ---- Citation sheet (Edit / New source) ------------------------------------
+// ---- Citation sheet (Edit / new tab) ------------------------------------------
 
 let sheetMode = "edit";
 
@@ -235,11 +326,13 @@ function showKind(kind) {
 
 function openSheet(mode) {
   sheetMode = mode;
-  const src = mode === "new" ? { kind: (state.source && state.source.kind) || "book" } : state.source || { kind: "book" };
+  const src = store.active(state);
+  const prevKind = (src && src.fields && src.fields.kind) || "book";
+  const fields = mode === "new" ? { kind: prevKind } : (src && src.fields) || { kind: "book" };
   const f = el.sourceForm;
-  for (const input of f.querySelectorAll("input, select")) input.value = src[input.name] ?? "";
-  f.kind.value = src.kind;
-  showKind(src.kind);
+  for (const input of f.querySelectorAll("input, select")) input.value = fields[input.name] ?? "";
+  f.kind.value = fields.kind;
+  showKind(fields.kind);
   el.sheetTitle.textContent = mode === "new" ? "New source" : "Citation";
   $("settings").hidden = mode === "new";
   el.sheet.hidden = false;
@@ -258,26 +351,20 @@ el.sourceForm.addEventListener("submit", async (e) => {
     if (!d.dataset.kind.split(" ").includes(kind)) return;
     d.querySelectorAll("input").forEach((i) => { if (i.value.trim()) fields[i.name] = i.value.trim(); });
   });
-  const isNew = sheetMode === "new" || !state.source;
-  await store.setSource(hasSource(fields) ? fields : null, { isNew });
-  if (isNew) await store.saveSettings({ page: "" });
+  const src = store.active(state);
+  const blank = src && !hasSource(src.fields) && !state.captures.some((c) => c.sourceId === src.id);
+  if (sheetMode === "new" && !blank) await store.addSource(hasSource(fields) ? fields : null);
+  else if (src) await store.setFields(src.id, hasSource(fields) ? fields : null);
   closeSheet();
   await refresh();
 });
 $("cancel").addEventListener("click", closeSheet);
-$("edit").addEventListener("click", () => openSheet("edit"));
-$("newSource").addEventListener("click", () => openSheet("new"));
+$("addTab").addEventListener("click", () => openSheet("new"));
 
 // ---- Wiring ---------------------------------------------------------------
 
 $("theme").addEventListener("click", async () => {
   await store.saveSettings({ theme: state.settings.theme === "light" ? "dark" : "light" });
-  await refresh();
-});
-
-for (const s of STYLES) el.style.add(new Option(s, s));
-el.style.addEventListener("change", async () => {
-  await store.saveSettings({ style: el.style.value });
   await refresh();
 });
 
@@ -288,17 +375,6 @@ document.querySelectorAll("[data-layout]").forEach((b) =>
   })
 );
 
-el.page.addEventListener("input", () => store.saveSettings({ page: el.page.value.trim() }));
-
-el.quote.addEventListener("blur", async () => {
-  const cur = state.captures[0];
-  const text = el.quote.textContent.trim();
-  if (cur && text && text !== cur.text) {
-    await store.updateCapture(cur.id, { text });
-    await refresh();
-  }
-});
-
 el.insert.addEventListener("click", () => state.captures[0] && enqueueInsert(state.captures[0]));
 el.undo.addEventListener("click", undo);
 
@@ -307,7 +383,6 @@ async function runDemo() {
   await demoCapture();
   await refresh();
 }
-$("emptyDemo").addEventListener("click", runDemo);
 $("demo").addEventListener("click", async () => { closeSheet(); await runDemo(); });
 
 $("manualAdd").addEventListener("click", async () => {
@@ -320,8 +395,9 @@ $("manualAdd").addEventListener("click", async () => {
 });
 
 $("clear").addEventListener("click", async () => {
-  await store.clearCaptures();
+  await store.clearAll();
   lastInsert = null;
+  closeSheet();
   await refresh();
 });
 
@@ -342,9 +418,13 @@ function applyBridge(settings) {
   else { stopBridge(); renderStatus(); }
 }
 
-// Captures added elsewhere (the bridge, another window) show up here too.
+// Changes from elsewhere (the bridge, another window) show up here too.
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && (changes.captures || changes.settings || changes.source)) refresh();
+  if (area === "local" && (changes.captures || changes.settings || changes.sources || changes.activeId)) refresh();
+});
+// When you leave a page box, redraw everything.
+document.addEventListener("focusout", (e) => {
+  if (e.target.classList && e.target.classList.contains("page-input")) setTimeout(refresh, 0);
 });
 
 // A hook for developers: in the panel's DevTools console,

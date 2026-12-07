@@ -7,6 +7,13 @@
 <link rel="stylesheet" href="sidepanel.css">
 </head>
 <body>
+<nav class="tabs" aria-label="Sources">
+  <div id="tabs" class="tab-list" role="tablist"></div>
+  <button type="button" id="addTab" class="tab-add" aria-label="New source" title="New source">
+    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5"/></svg>
+  </button>
+</nav>
+
 <main class="card">
   <header class="status">
     <span id="penStatus">Pen not connected</span>
@@ -21,30 +28,10 @@
     </button>
   </header>
 
-  <section class="cite" aria-labelledby="citeLabel">
-    <div class="cite-head">
-      <h2 id="citeLabel">Citation</h2>
-      <button type="button" id="edit" class="link">Edit</button>
-    </div>
-    <p id="citation" class="citation"></p>
-    <label class="style">
-      <span class="sr">Citation style</span>
-      <select id="style"></select>
-      <span id="styleLabel" aria-hidden="true"></span>
-    </label>
-  </section>
+  <!-- One grey box per section, filled in by sidepanel.js -->
+  <div id="sections" class="sections"></div>
 
-  <section class="branch" aria-label="Transcribed text">
-    <span class="connector" aria-hidden="true"></span>
-    <p id="quote" class="quote" contenteditable="plaintext-only" spellcheck="false" aria-label="Transcribed text"></p>
-    <div id="empty" class="empty" hidden>
-      <p>Highlight a passage with the pen and it appears here.</p>
-      <button type="button" id="emptyDemo" class="link">Try a demo</button>
-    </div>
-  </section>
-
-  <div class="page-row">
-    <label class="page">Page <input id="page" inputmode="numeric" autocomplete="off" aria-label="Page you are reading"></label>
+  <div class="insert-row">
     <span id="insertState" class="insert-state" role="status"></span>
     <button type="button" id="insert" class="btn small" hidden>Insert</button>
     <button type="button" id="undo" class="link" hidden>Undo</button>
@@ -61,17 +48,35 @@
         Running text
       </button>
     </span>
-    <button type="button" id="newSource" class="new">
-      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5"/></svg>
-      New source
-    </button>
   </div>
-
-  <section id="earlierWrap" class="earlier" hidden>
-    <h2>Earlier</h2>
-    <ol id="earlier"></ol>
-  </section>
 </main>
+
+<template id="sectionTpl">
+  <section class="box">
+    <div class="cite-head">
+      <h2>Citation</h2>
+      <button type="button" class="edit link">Edit</button>
+    </div>
+    <p class="citation"></p>
+    <label class="style">
+      <span class="sr">Citation style</span>
+      <select></select>
+      <span class="style-label" aria-hidden="true"></span>
+    </label>
+    <ol class="tree"></ol>
+    <div class="empty" hidden>
+      <p>Highlight a passage with the pen and it appears here.</p>
+      <button type="button" class="demo link">Try a demo</button>
+    </div>
+    <div class="page-row">
+      <label class="page">Page <input class="page-input" inputmode="numeric" autocomplete="off"></label>
+      <button type="button" class="new-page">
+        <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.6"/></svg>
+        New page
+      </button>
+    </div>
+  </section>
+</template>
 
 <div id="sheet" class="sheet" hidden>
   <div class="sheet-head">
@@ -141,7 +146,7 @@
     </section>
 
     <section>
-      <button type="button" id="clear" class="link">Clear all captures</button>
+      <button type="button" id="clear" class="link">Clear all sources and captures</button>
       <p class="muted small">MarqIt <span id="version"></span>. Everything stays in this browser.</p>
     </section>
   </div>

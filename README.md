@@ -19,13 +19,14 @@ Works in Chrome 116 or newer, and in other Chromium browsers with side panels (E
 
 1. Open a Google Doc and click where your notes should go.
 2. Open the MarqIt side panel.
-3. Click **Edit** next to **Citation** (or **New source**) and fill in what you're reading: a case, a book, or anything else. Pick **Bluebook**, **OSCOLA** or **APA** under the citation.
-4. Type the page you're on in the **Page** box.
+3. Each source (a case, a book, anything) gets its own **tab** at the top, like browser tabs. Click **+** to add one and fill in what you're reading. Click a tab to switch back to it, or × to close it.
+4. In the grey box, click **Edit** next to **Citation** to change the source, and pick **Bluebook**, **OSCOLA** or **APA** under it. Type the page you're on in the **Page** box.
 5. Highlight with the pen. The passage appears under the citation in italics and goes straight into the doc, as a bullet point or running text depending on the switch.
+6. Moving on to a new page or section? Click **New page** in the box. A new grey box starts under the old one.
 
-The full citation goes into the doc once, above the first passage from that source. Every passage after it just gets the page, like `(p. 157)`. Starting a **New source** inserts the new citation before its first passage.
+The full citation goes into the doc once, above the first passage from that source. Every passage after it just gets the page, like `(p. 157)`.
 
-**Undo** takes the last insert back out. Click a passage under **Earlier** to insert it again. Click the italic text to fix a typo before you insert it again.
+**Undo** takes the last insert back out. Click an older passage to insert it again. Click the newest one to fix a typo.
 
 The sun/moon button at the top switches between light and dark mode.
 
@@ -35,7 +36,7 @@ Prefer to insert by hand? Turn off **Insert into the document automatically** un
 
 | Part | Status |
 | --- | --- |
-| Side panel, citation, page box, history, editing | Real |
+| Side panel, source tabs, section boxes, citation, page box, editing | Real |
 | Citations (Bluebook, OSCOLA, APA) | Real, but simplified: reported cases and books only. Check them against the guide. |
 | Automatic insert into Google Docs | Real, experimental. marqit hands Docs a paste at your cursor as each passage arrives (while the panel is open). Google has no official way to do this, so it may break if Docs changes. The text is always on your clipboard too, so Cmd/Ctrl+V works as a fallback. |
 | Undo | Experimental. Sends Cmd/Ctrl+Z to the doc. |
@@ -115,7 +116,7 @@ In the side panel's DevTools console you can also call `marqit.receive("text", {
 Bump `version` in `extension/manifest.json`, then push a tag:
 
 ```sh
-git tag v0.2.0 && git push origin v0.2.0
+git tag v0.3.0 && git push origin v0.3.0
 ```
 
 The Release workflow builds the zip and attaches it to a GitHub Release.

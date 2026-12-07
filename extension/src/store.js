@@ -1,16 +1,19 @@
-// Everything marqit keeps is stored locally in this browser (chrome.storage.local).
+// Everything MarqIt keeps is stored locally in this browser (chrome.storage.local).
 // Nothing is sent anywhere.
+//
+// sources:  one per tab. { id, fields: { kind, ... }, cited, sections: [{ id, page }] }
+//           `cited` turns true once the source's citation is in the document,
+//           so it is only inserted once. Each section is one grey box.
+// captures: newest first. { id, text, page, sourceId, sectionId, at }
 
 const DEFAULTS = {
-  captures: [], // newest first: { id, text, page, source, sourceId, at }
-  // The source you are reading now. `cited` turns true once its citation has
-  // gone into the document, so it is only inserted once.
-  source: null, // { id, kind, ...fields, cited }
+  sources: [],
+  activeId: null,
+  captures: [],
   settings: {
     style: "Bluebook",
     theme: "dark",
     layout: "running",
-    page: "",
     autoInsert: true,
     bridgeOn: false,
     bridgeUrl: "http://127.0.0.1:8765",
@@ -18,12 +21,29 @@ const DEFAULTS = {
   bridgeCursor: 0,
 };
 
-const MAX_CAPTURES = 200;
+const MAX_CAPTURES = 500;
+const uid = () => crypto.randomUUID();
+const newSection = (page = "") => ({ id: uid(), page });
 
 export async function load() {
-  const data = await chrome.storage.local.get(DEFAULTS);
+  const data = await chrome.storage.local.get({ ...DEFAULTS, source: null });
   data.settings = { ...DEFAULTS.settings, ...data.settings };
+  // Data from version 0.2 had a single source.
+  if (!data.sources.length && data.source) {
+    const { id, cited, ...fields } = data.source;
+    const sec = newSection(data.settings.page || "");
+    data.sources = [{ id, fields, cited: !!cited, sections: [sec] }];
+    data.activeId = id;
+    data.captures = data.captures.map((c) => ({ ...c, sourceId: c.sourceId || id, sectionId: sec.id }));
+    await chrome.storage.local.set({ sources: data.sources, activeId: id, captures: data.captures });
+    await chrome.storage.local.remove("source");
+  }
+  if (!data.sources.find((s) => s.id === data.activeId)) data.activeId = data.sources[0] ? data.sources[0].id : null;
   return data;
+}
+
+export function active(data) {
+  return data.sources.find((s) => s.id === data.activeId) || null;
 }
 
 export async function saveSettings(patch) {
@@ -33,42 +53,89 @@ export async function saveSettings(patch) {
   return next;
 }
 
-// Replace the current source. isNew gives it a new id, so its citation is
-// inserted again before the next passage.
-export async function setSource(fields, { isNew = false } = {}) {
-  const { source } = await load();
-  const keep = !isNew && source && source.id;
-  const next = fields
-    ? { ...fields, id: keep ? source.id : crypto.randomUUID(), cited: keep ? !!source.cited : false }
-    : null;
-  await chrome.storage.local.set({ source: next });
-  return next;
+async function saveSources(sources, activeId) {
+  const patch = { sources };
+  if (activeId !== undefined) patch.activeId = activeId;
+  await chrome.storage.local.set(patch);
 }
 
-export async function markCited(sourceId, cited) {
-  const { source } = await load();
-  if (source && source.id === sourceId) await chrome.storage.local.set({ source: { ...source, cited } });
+function mapSource(sources, id, fn) {
+  return sources.map((s) => (s.id === id ? fn(s) : s));
 }
 
-export async function addCapture({ text, page, source, at }) {
-  const data = await load();
-  let current = data.source;
-  // Text from the bridge may say which source it is from.
+// A new tab.
+export async function addSource(fields = null) {
+  const { sources } = await load();
+  const src = { id: uid(), fields: fields || null, cited: false, sections: [newSection()] };
+  await saveSources([...sources, src], src.id);
+  return src;
+}
+
+export async function setActive(id) {
+  await chrome.storage.local.set({ activeId: id });
+}
+
+export async function closeSource(id) {
+  const { sources, activeId, captures } = await load();
+  const i = sources.findIndex((s) => s.id === id);
+  const rest = sources.filter((s) => s.id !== id);
+  const nextActive = activeId === id ? (rest[Math.min(i, rest.length - 1)] || {}).id || null : activeId;
+  await saveSources(rest, nextActive);
+  await chrome.storage.local.set({ captures: captures.filter((c) => c.sourceId !== id) });
+}
+
+export async function setFields(id, fields) {
+  const { sources } = await load();
+  await saveSources(mapSource(sources, id, (s) => ({ ...s, fields })));
+}
+
+export async function markCited(id, cited) {
+  const { sources } = await load();
+  await saveSources(mapSource(sources, id, (s) => ({ ...s, cited })));
+}
+
+// "New page": a new grey box under the others.
+export async function addSection(sourceId) {
+  const { sources } = await load();
+  await saveSources(mapSource(sources, sourceId, (s) => ({ ...s, sections: [...s.sections, newSection()] })));
+}
+
+export async function setSectionPage(sourceId, sectionId, page) {
+  const { sources } = await load();
+  await saveSources(mapSource(sources, sourceId, (s) => ({
+    ...s, sections: s.sections.map((x) => (x.id === sectionId ? { ...x, page } : x)),
+  })));
+}
+
+export async function addCapture({ text, page, source }) {
+  let data = await load();
+  let target = active(data);
+  // Text from the bridge (or the demo) may say which source it is from.
   if (source && source.kind) {
-    const same = current && sameSource(current, source);
-    if (!same) current = await setSource(strip(source), { isNew: true });
+    if (target && !hasFields(target.fields)) {
+      await setFields(target.id, strip(source));
+    } else if (!target || !sameFields(target.fields, source)) {
+      const existing = data.sources.find((s) => sameFields(s.fields, source));
+      if (existing) await setActive(existing.id);
+      else await addSource(strip(source));
+    }
+  } else if (!target) {
+    await addSource(null);
   }
+  data = await load();
+  target = active(data);
+  const section = target.sections[target.sections.length - 1];
   const hasPage = page != null && page !== "";
-  // A page sent with the text (the pen, the demo) becomes the page in the box.
-  if (hasPage && String(page) !== data.settings.page) await saveSettings({ page: String(page) });
+  if (hasPage && String(page) !== section.page) await setSectionPage(target.id, section.id, String(page));
   const capture = {
-    id: crypto.randomUUID(),
+    id: uid(),
     text: String(text).trim(),
-    page: hasPage ? String(page) : data.settings.page,
-    source: current ? strip(current) : null,
-    sourceId: current ? current.id : null,
-    at: at || Date.now(),
+    page: hasPage ? String(page) : section.page,
+    sourceId: target.id,
+    sectionId: section.id,
+    at: Date.now(),
   };
+  data = await load();
   await chrome.storage.local.set({ captures: [capture, ...data.captures].slice(0, MAX_CAPTURES) });
   return capture;
 }
@@ -78,23 +145,36 @@ export async function updateCapture(id, patch) {
   await chrome.storage.local.set({ captures: captures.map((c) => (c.id === id ? { ...c, ...patch } : c)) });
 }
 
-export async function clearCaptures() {
-  await chrome.storage.local.set({ captures: [] });
+export async function clearAll() {
+  await chrome.storage.local.set({ captures: [], sources: [], activeId: null });
 }
 
 export async function setBridgeCursor(n) {
   await chrome.storage.local.set({ bridgeCursor: n });
 }
 
-function sameSource(a, b) {
+function hasFields(f) {
+  return !!(f && f.kind && Object.keys(f).length > 1);
+}
+
+function sameFields(a, b) {
+  if (!a || !b) return false;
   const x = strip(a), y = strip(b);
   const keys = new Set([...Object.keys(x), ...Object.keys(y)]);
   return [...keys].every((k) => String(x[k] ?? "") === String(y[k] ?? ""));
 }
 
-// Source fields without bookkeeping (and without a page: that is per passage).
-export function strip(source) {
-  if (!source) return null;
-  const { id, cited, pin, ...rest } = source;
+export function strip(fields) {
+  if (!fields) return null;
+  const { id, cited, pin, ...rest } = fields;
   return rest;
+}
+
+// A short name for the tab.
+export function tabTitle(src) {
+  const f = (src && src.fields) || {};
+  if (f.kind === "case" && f.name) return f.name;
+  if (f.kind === "book" && (f.title || f.authors)) return f.title || f.authors;
+  if (f.kind === "other" && f.text) return f.text;
+  return "New source";
 }
