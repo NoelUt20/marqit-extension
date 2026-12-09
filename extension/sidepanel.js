@@ -237,10 +237,23 @@ async function copyToClipboard({ text, html }) {
   }
 }
 
-async function activeDocsTab() {
+const DOCS_URL = /^https:\/\/docs\.google\.com\/document\//;
+// Word for the web lives on several addresses (personal OneDrive, school or
+// work SharePoint, the newer cloud.microsoft). This list is a best guess.
+const WORD_URL = /^https:\/\/([^/]+\.)?(onedrive\.live\.com|sharepoint\.com|officeapps\.live\.com|cloud\.microsoft)\//;
+
+// The document in the active tab: { tab, app: "docs" | "word" } or null.
+async function activeDoc() {
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  if (!tab || !/^https:\/\/docs\.google\.com\/document\//.test(tab.url || "")) return null;
-  return tab;
+  const url = (tab && tab.url) || "";
+  if (DOCS_URL.test(url)) return { tab, app: "docs" };
+  if (WORD_URL.test(url)) return { tab, app: "word" };
+  return null;
+}
+
+async function activeDocsTab() {
+  const doc = await activeDoc();
+  return doc && doc.app === "docs" ? doc.tab : null;
 }
 
 async function sendToTab(tab, msg) {
@@ -251,6 +264,20 @@ async function sendToTab(tab, msg) {
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content/docs.js"] });
     return chrome.tabs.sendMessage(tab.id, msg);
   }
+}
+
+// Word: the editor sits in a frame, and only that frame answers. If the tab
+// was open before MarqIt was installed, the script is added to every frame
+// MarqIt is allowed into, then the message is sent again.
+async function sendToWord(tab, msg) {
+  try {
+    const res = await chrome.tabs.sendMessage(tab.id, msg);
+    if (res) return res;
+  } catch { /* no frame answered */ }
+  try {
+    await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["content/word.js"] });
+  } catch { /* some frames are off limits; that's fine */ }
+  try { return await chrome.tabs.sendMessage(tab.id, msg); } catch { return null; }
 }
 
 function enqueueInsert(capture) {
@@ -267,17 +294,22 @@ async function insertCapture(capture) {
   const payload = buildInsert({ quote: capture.text, page: capture.page, citation, layout: data.settings.layout });
 
   const copied = await copyToClipboard(payload);
-  const tab = await activeDocsTab();
+  const doc = await activeDoc();
+  const tab = doc && doc.tab;
   let ok = false;
-  if (tab) {
-    try { const res = await sendToTab(tab, { type: "marqit-insert", ...payload }); ok = !!(res && res.ok); } catch { ok = false; }
+  if (doc) {
+    const msg = { type: "marqit-insert", ...payload };
+    try {
+      const res = doc.app === "word" ? await sendToWord(tab, msg) : await sendToTab(tab, msg);
+      ok = !!(res && res.ok);
+    } catch { ok = false; }
   }
   if (citeNow && (ok || copied)) await store.markCited(src.id, true);
   lastInsert = { captureId: capture.id, sourceId: capture.sourceId, citedNow: citeNow, ok };
   await refresh();
 
   if (ok) setInsertState("Inserted", true);
-  else if (copied) setInsertState(tab ? `Copied. Press ${key("V")} in the doc.` : `Copied. Open a Google Doc and press ${key("V")}.`);
+  else if (copied) setInsertState(tab ? `Copied. Press ${key("V")} in the doc.` : `Copied. Open a Google Doc or Word document and press ${key("V")}.`);
   else setInsertState("Couldn’t insert or copy.");
 }
 
