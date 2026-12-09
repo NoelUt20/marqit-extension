@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "MarqIt",
   "short_name": "MarqIt",
-  "version": "0.3.0",
-  "description": "Puts the text you highlight with the MarqIt pen into Google Docs, with the citation.",
+  "version": "0.4.0",
+  "description": "Puts the text you highlight with the MarqIt pen into Google Docs or Word, with the citation.",
   "minimum_chrome_version": "116",
   "action": {
     "default_title": "Open MarqIt",
@@ -36,7 +36,9 @@
   "host_permissions": [
     "https://docs.google.com/*",
     "http://127.0.0.1/*",
-    "http://localhost/*"
+    "http://localhost/*",
+    "https://*.officeapps.live.com/*",
+    "https://word.cloud.microsoft/*"
   ],
   "content_scripts": [
     {
@@ -47,6 +49,17 @@
         "content/docs.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://*.officeapps.live.com/*",
+        "https://word.cloud.microsoft/*"
+      ],
+      "js": [
+        "content/word.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
     }
   ]
 }

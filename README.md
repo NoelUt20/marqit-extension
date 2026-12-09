@@ -1,6 +1,6 @@
 # MarqIt for Chrome
 
-The MarqIt pen reads what you highlight on paper. This Chrome extension receives that text in a side panel, adds the citation, and puts it into your Google Doc.
+The MarqIt pen reads what you highlight on paper. This Chrome extension receives that text in a side panel, adds the citation, and puts it into your Google Doc (or, experimentally, a Word document in the browser).
 
 ![MarqIt side panel](docs/panel.png)
 
@@ -40,7 +40,9 @@ Prefer to insert by hand? Turn off **Insert into the document automatically** un
 | Citations (Bluebook, OSCOLA, APA) | Real, but simplified: reported cases and books only. Check them against the guide. |
 | Automatic insert into Google Docs | Real, experimental. marqit hands Docs a paste at your cursor as each passage arrives (while the panel is open). Google has no official way to do this, so it may break if Docs changes. The text is always on your clipboard too, so Cmd/Ctrl+V works as a fallback. |
 | Undo | Experimental. Sends Cmd/Ctrl+Z to the doc. |
-| Other sites (Word online, Notion, email) | Copy only: each passage is put on the clipboard, then you paste. |
+| Word for the web | Experimental and **not yet tested on a real Word document**. Same paste trick as Google Docs, with the clipboard as fallback. Undo is manual. See [docs/word-online.md](docs/word-online.md). |
+| Word desktop | Not possible from a Chrome extension. Needs an Office add-in, see [docs/word-online.md](docs/word-online.md). |
+| Other sites (Notion, email) | Copy only: each passage is put on the clipboard, then you paste. |
 | "Demo pen" and its 82% battery | Simulated, with sample passages from *Marbury v. Madison*. The pinpoint pages in the demo are placeholders. |
 | The pen itself | Not built yet. Text comes in by hand or through the pen bridge. |
 | Recognising which book a passage is from | Not built. You set the source yourself. |
@@ -102,6 +104,7 @@ extension/
   src/pen.js           where text comes from (demo, by hand, bridge)
   src/store.js         local storage
   content/docs.js      inserts into Google Docs
+  content/word.js      inserts into Word for the web (experimental)
   fonts/               Carlito and Inter (SIL Open Font License)
 bridge/marqit_bridge.py
 scripts/build-zip.sh   builds dist/marqit-extension-<version>.zip
