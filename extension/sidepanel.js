@@ -257,14 +257,43 @@ const DOCS_URL = /^https:\/\/docs\.google\.com\/document\//;
 // work SharePoint, the newer cloud.microsoft). This list is a best guess.
 const WORD_URL = /^https:\/\/([^/]+\.)?(onedrive\.live\.com|sharepoint\.com|officeapps\.live\.com|cloud\.microsoft)\//;
 
-// The document in the active tab: { tab, app: "docs" | "word" } or null.
+// The document to write into: { tab, app: "docs" | "word" } or null.
+// The tab in front if it is a document. Otherwise the document you last had
+// in front, or the most recently used one that is open. So passages keep
+// going into your notes while a PDF, the casebook or anything else is in front.
+const docApp = (url) => (DOCS_URL.test(url || "") ? "docs" : WORD_URL.test(url || "") ? "word" : null);
+let lastDocTabId = null;
+
 async function activeDoc() {
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  const url = (tab && tab.url) || "";
-  if (DOCS_URL.test(url)) return { tab, app: "docs" };
-  if (WORD_URL.test(url)) return { tab, app: "word" };
-  return null;
+  const [front] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (front && docApp(front.url)) { lastDocTabId = front.id; return { tab: front, app: docApp(front.url) }; }
+  const all = (await chrome.tabs.query({})).filter((t) => docApp(t.url));
+  if (!all.length) return null;
+  const tab = all.find((t) => t.id === lastDocTabId) || all.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
+  return { tab, app: docApp(tab.url) };
 }
+
+// Remember the document you were last in.
+chrome.tabs.onActivated.addListener(async ({ tabId }) => {
+  try {
+    const t = await chrome.tabs.get(tabId);
+    if (docApp(t.url)) { lastDocTabId = tabId; flushPending(); }
+  } catch { /* tab gone */ }
+});
+chrome.tabs.onUpdated.addListener((tabId, info, t) => {
+  if (info.status === "complete" && docApp(t.url)) flushPending();
+});
+
+// Passages that arrived with no document open wait here, and go in as soon
+// as one is opened. Only while the panel stays open.
+const pending = [];
+function flushPending() {
+  if (!pending.length || !state.settings.autoInsert) return;
+  const waiting = pending.splice(0);
+  waiting.forEach((c) => enqueueInsert(c));
+}
+
+const docName = (tab) => (tab.title || "your document").replace(/ - Google (Docs|Dokument)$/, "").replace(/\.docx$/, "");
 
 async function activeDocsTab() {
   const doc = await activeDoc();
@@ -325,11 +354,17 @@ async function insertCapture(capture) {
       ok = !!(res && res.ok);
     } catch { ok = false; }
   }
-  if (citeNow && (ok || copied)) await store.markCited(src.id, true);
+  // Couldn't go in yet (no document open, or the document is in a background
+  // tab that didn't take it): it waits and goes in when you get to the document.
+  const waits = !ok && data.settings.autoInsert && (!doc || !doc.tab.active);
+  if (waits && !pending.some((c) => c.id === capture.id)) pending.push(capture);
+  if (citeNow && (ok || (copied && !waits))) await store.markCited(src.id, true);
   lastInsert = { captureId: capture.id, sourceId: capture.sourceId, citedNow: citeNow, ok };
   await refresh();
 
-  if (ok) setInsertState("Inserted", true);
+  if (ok) setInsertState(doc.tab.active ? "Inserted" : `Inserted into ${docName(doc.tab)}`, true);
+  else if (waits && !doc) setInsertState(pending.length === 1 ? "Open a Google Doc and this passage goes in by itself." : `Open a Google Doc and the ${pending.length} passages go in by themselves.`);
+  else if (waits) setInsertState(`${pending.length === 1 ? "Goes" : `${pending.length} passages go`} into ${docName(doc.tab)} when you switch to it.`);
   else if (copied) setInsertState(tab ? `Copied. Press ${key("V")} in the doc.` : `Copied. Open a Google Doc or Word document and press ${key("V")}.`);
   else setInsertState("Couldn’t insert or copy.");
 }

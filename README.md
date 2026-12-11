@@ -24,6 +24,8 @@ Works in Chrome 116 or newer, and in other Chromium browsers with side panels (E
 5. Highlight with the pen. The passage appears under the citation in italics and goes straight into the doc, as a bullet point or running text depending on the switch.
 6. Moving on to a new page or section? Click **New page** in the box. A new grey box starts under the old one.
 
+Passages go in continuously, even when another tab is in front (the PDF you're reading, say): MarqIt writes into the Google Doc you were last in. With no doc open, passages wait and go in by themselves as soon as you open one (as long as the panel stays open).
+
 The full citation goes into the doc once, above the first passage from that source. Every passage after it just gets the page, like `(p. 157)`.
 
 **Undo** takes the last insert back out. Click an older passage to insert it again. Click the newest one to fix a typo.
