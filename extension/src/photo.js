@@ -19,6 +19,7 @@
 import Tesseract from "../lib/tesseract/tesseract.esm.min.js";
 
 const { createWorker } = Tesseract;
+import { measureWord, classifyWords, greyOf } from "./style.js";
 
 const MAX_SIDE = 2600;          // big phone photos are scaled down to this
 const HIGHLIGHT_SHARE = 0.4;    // share of the paper behind a word that must be coloured
@@ -82,7 +83,7 @@ function inkFree(src, w, h) {
 }
 
 // Highlighter colour of one pixel, or null for paper, print and shadow.
-function colourOf(r, g, b, minSat = 0.22) {
+export function colourOf(r, g, b, minSat = 0.22) {
   const max = Math.max(r, g, b), min = Math.min(r, g, b);
   const v = max / 255;
   const sat = max ? (max - min) / max : 0;
@@ -145,6 +146,28 @@ export function joinWords(words) {
     .trim();
 }
 
+const esc = (t) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const styleKey = (w) => `${w.bold ? "b" : ""}${w.italic ? "i" : ""}${w.light ? "l" : ""}`;
+
+// The passage as HTML with <b>, <i> and light text where the picture showed
+// them, or null when it is all plain.
+export function styledHtml(words) {
+  if (!words.some((w) => styleKey(w))) return null;
+  const runs = [];
+  for (const w of words) {
+    const k = styleKey(w);
+    if (runs.length && runs[runs.length - 1].k === k) runs[runs.length - 1].words.push(w);
+    else runs.push({ k, words: [w] });
+  }
+  return runs.map((r) => {
+    let h = esc(joinWords(r.words));
+    if (r.k.includes("l")) h = `<span style="font-weight:300">${h}</span>`;
+    if (r.k.includes("i")) h = `<i>${h}</i>`;
+    if (r.k.includes("b")) h = `<b>${h}</b>`;
+    return h;
+  }).join(" ");
+}
+
 export function groupPassages(words) {
   // One unhighlighted word between two highlighted ones (a missed word, or a
   // word left out on purpose) does not break the passage. A new paragraph or
@@ -170,6 +193,7 @@ export function groupPassages(words) {
   return passages
     .map((p) => ({
       text: joinWords(p.words),
+      html: styledHtml(p.words),
       colour: p.colour,
       uncertain: p.words.filter((x) => x.conf != null && x.conf < 60).map((x) => x.text),
     }))
@@ -200,12 +224,13 @@ export async function readPhoto(blob, opts = {}) {
 }
 
 // Any page already drawn on a canvas (a photo, or a scanned PDF page).
-export async function readCanvas(ctx, w, h, { lang = "eng+swe", onProgress } = {}) {
+export async function readCanvas(ctx, w, h, { lang = "swe+eng", onProgress } = {}) {
   const say = (stage, progress = null) => onProgress && onProgress({ stage, progress });
   const colour = ctx.getImageData(0, 0, w, h);
 
+  const plain = inkFree(colour, w, h);
   const grey = new OffscreenCanvas(w, h);
-  grey.getContext("2d").putImageData(inkFree(colour, w, h), 0, 0);
+  grey.getContext("2d").putImageData(plain, 0, 0);
   const greyBlob = await grey.convertToBlob({ type: "image/png" });
 
   say("Starting the reader");
@@ -218,17 +243,15 @@ export async function readCanvas(ctx, w, h, { lang = "eng+swe", onProgress } = {
   // Flatten to words in reading order, remembering which line each is on.
   const words = [];
   const lines = [];
+  const lineInfo = [];
   let lineNo = 0;
   let blockNo = 0;
   for (const block of data.blocks || []) {
-    // Tesseract's paragraphs are unreliable on photos (it often makes every
-    // line its own paragraph), so a passage only breaks at a block of text.
     blockNo += 1;
-    const para = blockNo;
     for (const p of block.paragraphs || []) {
       for (const line of p.lines || []) {
         lines.push({ text: line.text || "", mid: (line.bbox.y0 + line.bbox.y1) / 2, conf: line.confidence });
-        lineNo += 1;
+        const lw = [];
         for (const word of line.words || []) {
           const text = (word.text || "").trim();
           if (!text) continue;
@@ -237,15 +260,48 @@ export async function readCanvas(ctx, w, h, { lang = "eng+swe", onProgress } = {
             x0: Math.max(0, b.x0), y0: Math.max(0, b.y0),
             x1: Math.min(w, b.x1), y1: Math.min(h, b.y1),
           };
-          words.push({ text, conf: word.confidence, line: lineNo, para, colour: wordColour(colour, w, box), bbox: box });
+          lw.push({ text, conf: word.confidence, line: lineNo, colour: wordColour(colour, w, box), bbox: box });
         }
+        // The line's type size: the middle word height on the line.
+        const hs = lw.map((x) => x.bbox.y1 - x.bbox.y0).sort((a, b) => a - b);
+        const size = hs.length ? hs[Math.floor(hs.length / 2)] : line.bbox.y1 - line.bbox.y0;
+        lw.forEach((x) => { x.lineH = size; });
+        lineInfo.push({ block: blockNo, top: line.bbox.y0, bottom: line.bbox.y1, size, words: lw });
+        words.push(...lw);
+        lineNo += 1;
       }
     }
   }
+
+  // Paragraphs: Tesseract's own are unreliable on photos (it often makes every
+  // line one), so a new paragraph starts at a new block of text, a bigger gap
+  // than usual between lines, or a clear change of type size (a heading).
+  const steps = [];
+  for (let i = 1; i < lineInfo.length; i++) {
+    if (lineInfo[i].block === lineInfo[i - 1].block) steps.push(lineInfo[i].top - lineInfo[i - 1].top);
+  }
+  steps.sort((a, b) => a - b);
+  const usual = steps.length ? steps[Math.floor(steps.length / 2)] : Infinity;
+  let para = 0;
+  lineInfo.forEach((ln, i) => {
+    const prev = lineInfo[i - 1];
+    if (prev) {
+      const step = ln.top - prev.top;
+      if (ln.block !== prev.block || step > usual * 1.4 || step <= 0 || Math.abs(ln.size - prev.size) > prev.size * 0.3) para += 1;
+    }
+    ln.words.forEach((x) => { x.para = para; });
+  });
+
+  // Bold, light and italic, from the picture.
+  const g = greyOf(plain);
+  for (const wd of words) wd.m = measureWord(g, w, wd.bbox, wd.lineH);
+  classifyWords(words);
 
   return {
     page: findPageNumber(lines, h),
     passages: groupPassages(words),
     size: { w, h },
+    words, // for testing
+
   };
 }

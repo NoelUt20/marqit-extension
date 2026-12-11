@@ -9,11 +9,13 @@
 // Everything happens on this computer.
 
 import * as pdfjs from "../lib/pdfjs/pdf.min.mjs";
-import { wordColour, groupPassages, findPageNumber, readCanvas } from "./photo.js";
+import { wordColour, groupPassages, findPageNumber, readCanvas, colourOf } from "./photo.js";
+import { measureWord, classifyWords, greyOf } from "./style.js";
 
 pdfjs.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL("lib/pdfjs/pdf.worker.min.mjs");
 
 const SCALE = 2;          // draw pages at twice their size for a clear look at the colours
+const VISUAL_SCALE = 3;   // pages read from their picture are drawn at about 216 dpi
 const MIN_SAT = 0.12;     // PDF paper is pure white, so pale highlighter still counts
 const MAX_PAGES = 400;
 
@@ -105,7 +107,18 @@ function pageWords(items, styles, viewport) {
 
 // The page's own number ("Sida 5 (12)", a lone "177"), else its label in the
 // PDF, else its position in the file.
-export async function readPdf(file, { lang, onProgress } = {}) {
+// Is there any highlighter colour on the page? (Saves reading pages without.)
+function hasHighlight(img) {
+  const d = img.data;
+  let n = 0;
+  for (let i = 0; i < d.length; i += 4 * 7) if (colourOf(d[i], d[i + 1], d[i + 2], MIN_SAT) && ++n > 150) return true;
+  return false;
+}
+
+// visual: read each page from its picture, like a photo (the default; this is
+// what the pen will see). Otherwise the PDF's own text is used for the words,
+// and the picture only for colours and bold/italic.
+export async function readPdf(file, { lang, onProgress, visual = true } = {}) {
   const say = (stage, progress = null) => onProgress && onProgress({ stage, progress });
   say("Opening PDF");
   const data = new Uint8Array(await file.arrayBuffer());
@@ -131,7 +144,7 @@ export async function readPdf(file, { lang, onProgress } = {}) {
   for (let n = 1; n <= count; n++) {
     say(`Reading page ${n} of ${count}`, (n - 1) / count);
     const page = await doc.getPage(n);
-    const viewport = page.getViewport({ scale: SCALE });
+    const viewport = page.getViewport({ scale: visual ? VISUAL_SCALE : SCALE });
     const w = Math.ceil(viewport.width), h = Math.ceil(viewport.height);
     const canvas = new OffscreenCanvas(w, h);
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -140,12 +153,13 @@ export async function readPdf(file, { lang, onProgress } = {}) {
     await page.render({ canvasContext: ctx, viewport, annotationMode: pdfjs.AnnotationMode.ENABLE }).promise;
     const fallback = (labels && labels[n - 1]) || String(n);
 
-    const content = await page.getTextContent();
+    const content = visual ? { items: [], styles: {} } : await page.getTextContent();
     const { words, lines } = pageWords(content.items, content.styles, viewport);
     if (!words.length) {
-      // A scanned page: read it like a photo.
+      if (!hasHighlight(ctx.getImageData(0, 0, w, h))) { page.cleanup(); continue; }
+      // Read the page from its picture, like a photo (also for scanned PDFs).
       const res = await readCanvas(ctx, w, h, { lang, onProgress: (p) => say(`Reading page ${n} of ${count}`, p.progress) });
-      if (res.passages.length) pages.push({ page: res.page || fallback, passages: res.passages });
+      if (res.passages.length) pages.push({ page: res.page || fallback, passages: res.passages, words: res.words });
       page.cleanup();
       continue;
     }
@@ -157,8 +171,14 @@ export async function readPdf(file, { lang, onProgress } = {}) {
       };
       wd.colour = box.x1 > box.x0 && box.y1 > box.y0 ? wordColour(img, w, box, MIN_SAT) : null;
     }
+    // Bold, light and italic from the picture, not from the PDF's fonts.
+    const g = greyOf(img);
+    for (const wd of words) {
+      wd.m = measureWord(g, w, { x0: wd.x0, x1: wd.x1, y0: wd.base - wd.size * 0.8, y1: wd.base + wd.size * 0.25 }, wd.size * 1.15);
+    }
+    classifyWords(words);
     const passages = groupPassages(words);
-    if (passages.length) pages.push({ page: findPageNumber(lines, h) || fallback, passages });
+    if (passages.length) pages.push({ page: findPageNumber(lines, h) || fallback, passages, words });
     page.cleanup();
   }
   const truncated = doc.numPages > MAX_PAGES;

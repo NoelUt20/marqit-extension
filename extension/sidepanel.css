@@ -207,3 +207,5 @@ textarea { width: 100%; resize: vertical; min-height: 64px; padding: 8px 10px; b
   position: fixed; inset: 10px; border: 1.5px solid var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--bg) 88%, transparent);
   display: flex; align-items: center; justify-content: center; font-family: "Times New Roman", Times, serif; font-size: 20px; pointer-events: none; z-index: 9;
 }
+.passage .q b { font-weight: 700; }
+.passage .q i { font-style: italic; }

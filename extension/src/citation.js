@@ -107,7 +107,9 @@ export function hasSource(source) {
 //   layout "running": the passage as a paragraph.
 //   layout "bullets": the passage as a bullet point.
 // A page number, if there is one, follows the passage: (p. 157).
-export function buildInsert({ quote, page, citation, layout }) {
+// quoteHtml, if given, is the passage with <b>, <i> and light text already
+// marked up (and escaped).
+export function buildInsert({ quote, quoteHtml, page, citation, layout }) {
   const q = String(quote || "").trim();
   const ref = page ? ` (p. ${String(page).trim()})` : "";
   const cite = citation && citation.text ? citation : null;
@@ -119,10 +121,10 @@ export function buildInsert({ quote, page, citation, layout }) {
   }
   if (layout === "bullets") {
     text += `• ${q}${ref}`;
-    html += `<ul><li>${esc(q)}${esc(ref)}</li></ul>`;
+    html += `<ul><li>${quoteHtml || esc(q)}${esc(ref)}</li></ul>`;
   } else {
     text += `${q}${ref}`;
-    html += `<p>${esc(q)}${esc(ref)}</p>`;
+    html += `<p>${quoteHtml || esc(q)}${esc(ref)}</p>`;
   }
   return { text, html };
 }

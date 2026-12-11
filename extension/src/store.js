@@ -6,6 +6,7 @@
 //           so it is only inserted once. Each section is one grey box.
 // captures: newest first. { id, text, page, sourceId, sectionId, at, colour?, uncertain? }
 //           colour is the highlighter colour when the text came from a photo.
+//           html is the text with <b>, <i> and light parts seen in the picture.
 
 const DEFAULTS = {
   sources: [],
@@ -108,7 +109,7 @@ export async function setSectionPage(sourceId, sectionId, page) {
   })));
 }
 
-export async function addCapture({ text, page, source, colour, uncertain }) {
+export async function addCapture({ text, page, source, colour, uncertain, html }) {
   let data = await load();
   let target = active(data);
   // Text from the bridge (or the demo) may say which source it is from.
@@ -138,6 +139,7 @@ export async function addCapture({ text, page, source, colour, uncertain }) {
   };
   if (colour) capture.colour = colour;
   if (uncertain && uncertain.length) capture.uncertain = uncertain;
+  if (html) capture.html = html;
   data = await load();
   await chrome.storage.local.set({ captures: [capture, ...data.captures].slice(0, MAX_CAPTURES) });
   return capture;

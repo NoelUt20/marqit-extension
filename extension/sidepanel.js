@@ -157,7 +157,9 @@ function renderPassages(src, mine) {
       const li = make("li", "passage" + (cap === newest ? "" : " old"));
       if (cap.colour) li.dataset.colour = cap.colour;
       const q = make("p", "q");
-      const mark = make("span", "mark", cap.text);
+      const mark = make("span", "mark");
+      if (cap.html) mark.innerHTML = cap.html; // built from escaped text, see photo.js styledHtml
+      else mark.textContent = cap.text;
       q.append(mark);
       if (cap === newest) {
         q.contentEditable = "plaintext-only";
@@ -165,7 +167,7 @@ function renderPassages(src, mine) {
         q.setAttribute("aria-label", "Newest passage, click to correct");
         q.addEventListener("blur", async () => {
           const text = q.textContent.trim();
-          if (text && text !== cap.text) { await store.updateCapture(cap.id, { text }); await refresh(); }
+          if (text && text !== cap.text) { await store.updateCapture(cap.id, { text, html: null }); await refresh(); }
         });
       }
       li.append(q, passageMeta(cap, cap === newest));
@@ -423,7 +425,7 @@ async function insertCapture(capture) {
   // The full citation goes in once, before the first passage from a source.
   const citeNow = !!(src && !src.cited && hasSource(src.fields));
   const citation = citeNow ? formatCitation(src.fields, data.settings.style) : null;
-  const payload = buildInsert({ quote: capture.text, page: capture.page, citation, layout: data.settings.layout });
+  const payload = buildInsert({ quote: capture.text, quoteHtml: capture.html, page: capture.page, citation, layout: data.settings.layout });
 
   const copied = await copyToClipboard(payload);
   const doc = await activeDoc();
@@ -612,6 +614,7 @@ $("clear").addEventListener("click", async () => {
   await refresh();
 });
 
+$("pdfText").addEventListener("change", async (e) => { await store.saveSettings({ pdfText: e.target.checked }); });
 el.autoInsert.addEventListener("change", async () => {
   await store.saveSettings({ autoInsert: el.autoInsert.checked });
   await refresh();
@@ -671,7 +674,7 @@ async function handlePhoto(file) {
   setPhotoState(pdf ? "Opening PDF…" : "Opening photo…", true);
   try {
     const opts = {
-      lang: state.settings.ocrLang || "eng+swe",
+      lang: state.settings.ocrLang || "swe+eng",
       onProgress: ({ stage, progress }) => {
         if (stage === "Starting the reader") setPhotoState("Getting ready…", true);
         else if (stage.startsWith("Reading page")) setPhotoState(`${stage}…`, true);
@@ -680,7 +683,7 @@ async function handlePhoto(file) {
     };
     let pages;
     let truncated = false;
-    if (pdf) ({ pages, truncated } = await readPdf(file, opts));
+    if (pdf) ({ pages, truncated } = await readPdf(file, { ...opts, visual: !state.settings.pdfText }));
     else {
       const r = await readPhoto(file, opts);
       pages = r.passages.length ? [{ page: r.page, passages: r.passages }] : [];
@@ -700,7 +703,7 @@ async function handlePhoto(file) {
         if (used && sec.page && sec.page !== pg.page) await store.addSection(src.id);
       }
       for (const p of pg.passages) {
-        await receiveCapture(p.text, { page: pg.page || undefined, colour: p.colour, uncertain: p.uncertain });
+        await receiveCapture(p.text, { page: pg.page || undefined, colour: p.colour, uncertain: p.uncertain, html: p.html });
         total += 1;
       }
     }
@@ -763,6 +766,7 @@ window.marqit = {
   state = await store.load();
   seenTop = state.captures[0] ? state.captures[0].id : null; // don't re-insert what was there before
   el.autoInsert.checked = !!state.settings.autoInsert;
+  $("pdfText").checked = !!state.settings.pdfText;
   el.bridgeOn.checked = !!state.settings.bridgeOn;
   el.bridgeUrl.value = state.settings.bridgeUrl;
   const fresh = !state.settings.onboarded && !state.captures.length && !state.sources.some((s) => hasSource(s.fields));

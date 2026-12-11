@@ -49,14 +49,15 @@ Prefer to insert by hand? Click **Pause**, or turn off **Insert into the documen
 | "Demo pen" and its 82% battery | Simulated, with sample passages from *Marbury v. Madison*. The pinpoint pages in the demo are placeholders. |
 | The pen itself | Not built yet. Text comes in by hand or through the pen bridge. |
 | Reading highlights from a photo or PDF | Real. Tested on a Supreme Court judgment PDF with Word highlights and on simulated phone photos. Not yet tested on real phone photos of book pages. |
+| Bold, light and italic from the picture | Real. On clean pages 99–100% of words right in tests; on blurry simulated phone photos 88–99%, with light (thin) type the weakest. No plain words were wrongly styled in the tests. |
 | Recognising which book a passage is from | Not built. You set the source yourself. |
 
 ## Photos and PDFs of highlighted pages
 
 No pen yet? Drop a **photo** or a **PDF** of a highlighted page onto the panel (or click **choose one**, or paste a screenshot with Cmd/Ctrl+V). MarqIt finds the highlighted text, reads it, takes the page number from the page, and adds each highlight as its own passage. With automatic insert on, they go straight into your doc.
 
-- **PDFs with text in them** (a judgment saved from Word, an article from a database): the exact words are taken from the PDF, so there are no reading mistakes. Every page is checked, and each page with highlights gets its own grey box. Takes about a second.
-- **Photos and scanned PDFs**: the text is read by Tesseract, which is built into the extension. English and Swedish. A few seconds per page. Check the text, and click it to fix a word.
+- **Everything is read from the picture of the page**, the way the pen will see it: photos, scanned PDFs and ordinary PDFs alike. English and Swedish. A few seconds per highlighted page (pages without highlights are skipped). For PDFs you can switch to the text built into the file under Settings (exact words, faster).
+- **Bold, thin (light) and italic** are worked out from how the letters look, not from the file: thickness of the strokes and slant of the letters, compared with the rest of the page. They are kept when the passage goes into Google Docs.
 - Different highlighter colours (yellow, green, pink, orange, blue) are noticed and shown as a small dot next to the passage.
 - A highlight stops at a new paragraph or heading, so a highlighted heading becomes its own passage.
 - Everything happens on your computer. The photo or PDF is never uploaded.
