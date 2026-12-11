@@ -17,22 +17,23 @@ Works in Chrome 116 or newer, and in other Chromium browsers with side panels (E
 
 ## Use it
 
-1. Open a Google Doc and click where your notes should go.
-2. Open the MarqIt side panel.
-3. Each source (a case, a book, anything) gets its own **tab** at the top, like browser tabs. Click **+** to add one and fill in what you're reading. Click a tab to switch back to it, or × to close it.
-4. In the grey box, click **Edit** next to **Citation** to change the source, and pick **Bluebook**, **OSCOLA** or **APA** under it. Type the page you're on in the **Page** box.
-5. Highlight with the pen. The passage appears under the citation in italics and goes straight into the doc, as a bullet point or running text depending on the switch.
-6. Moving on to a new page or section? Click **New page** in the box. A new grey box starts under the old one.
+The panel has three tabs: **Capture**, **Sources** and **Settings**. The first time, a short introduction explains the three steps.
 
-Passages go in continuously, even when another tab is in front (the PDF you're reading, say): MarqIt writes into the Google Doc you were last in. With no doc open, passages wait and go in by themselves as soon as you open one (as long as the panel stays open).
+1. **Source.** On Capture, click **Add** (or **Change**) next to Source and fill in what you're reading: a book, a case or anything else. Pick the citation style and type the page you're on.
+2. **Capture.** Highlight with the pen, or click **Add photo or PDF** (or drop one on the panel). Passages show under their page, newest first, with a highlighter mark in the colour you used. Click the newest one to fix a word.
+3. **Insert.** Open a Google Doc and click where your notes should go. The line at the bottom says which document marqit is writing into.
+
+**Sources** lists everything you're reading, with how many passages and which pages. Click one to switch to it. The search box finds sources and passages. **New source** adds one.
+
+**Pause** at the bottom stops inserting. Passages then wait in the panel, and **Insert** puts the newest one in. **Undo last** takes the last insert back out. **Insert again** under any passage puts it in once more.
+
+Passages go in continuously, even when another tab is in front (the PDF you're reading, say): marqit writes into the Google Doc you were last in. With no doc open, passages wait and go in by themselves as soon as you open one (as long as the panel stays open).
 
 The full citation goes into the doc once, above the first passage from that source. Every passage after it just gets the page, like `(p. 157)`.
 
-**Undo** takes the last insert back out. Click an older passage to insert it again. Click the newest one to fix a typo.
-
 The sun/moon button at the top switches between light and dark mode.
 
-Prefer to insert by hand? Turn off **Insert into the document automatically** under Edit, and an **Insert** button appears instead.
+Prefer to insert by hand? Click **Pause**, or turn off **Insert into the document automatically** under Settings.
 
 ## What is real and what is simulated
 
@@ -64,8 +65,8 @@ No pen yet? Drop a **photo** or a **PDF** of a highlighted page onto the panel (
 ## Getting text in
 
 - **Photo or PDF:** drop it on the panel. See above.
-- **Demo:** **Try a demo** when the panel is empty, or Edit → **Demo**.
-- **By hand:** Edit → **Add text by hand**, paste a passage, **Add**.
+- **Example:** **Try an example first** in the introduction, or Settings → **Add an example passage**.
+- **By hand:** Settings → **Add text by hand**, paste a passage, **Add**.
 - **Pen bridge:** for the DIY prototype or any script on your computer. See below.
 
 ### Pen bridge
@@ -76,7 +77,7 @@ No pen yet? Drop a **photo** or a **PDF** of a highlighted page onto the panel (
 python3 bridge/marqit_bridge.py
 ```
 
-Then in the side panel: Edit → **Listen for the pen**. The status line changes to "Pen connected".
+Then in the side panel: Settings → **Listen for the pen**. The top line changes to "Pen connected".
 
 Type a line in the bridge's terminal and press Enter to send it, or send text from another program:
 

@@ -4,20 +4,30 @@ import { demoCapture, receiveCapture, startBridge, stopBridge, bridgeStatus } fr
 import { readPhoto } from "./src/photo.js";
 import { readPdf } from "./src/pdf.js";
 
+// The panel has three views (Capture, Sources, Settings), an introduction the
+// first time, and a sheet for a source's details.
+
 const $ = (id) => document.getElementById(id);
 const el = {
-  tabs: $("tabs"), sections: $("sections"), tpl: $("sectionTpl"),
   penStatus: $("penStatus"), battery: $("battery"), batteryText: $("batteryText"), batteryFill: $("batteryFill"),
-  captureTime: $("captureTime"), insertState: $("insertState"), insert: $("insert"), undo: $("undo"),
+  citation: $("citation"), style: $("style"), page: $("page"), passages: $("passages"),
+  captureState: $("captureState"), liveDot: $("liveDot"), liveText: $("liveText"), liveSub: $("liveSub"),
+  insert: $("insert"), undo: $("undo"), pause: $("pause"),
+  sourceList: $("sourceList"), search: $("search"), hits: $("searchHits"),
   sheet: $("sheet"), sheetTitle: $("sheetTitle"), sourceForm: $("sourceForm"),
   autoInsert: $("autoInsert"), bridgeOn: $("bridgeOn"), bridgeUrl: $("bridgeUrl"), bridgeState: $("bridgeState"),
 };
 
 let state = { sources: [], activeId: null, captures: [], settings: {} };
+let view = "capture";        // capture | sources | settings | welcome
 let usedDemo = false;
-let seenTop = null;        // newest capture already handled, so old ones are not re-inserted
-let lastInsert = null;     // { captureId, sourceId, citedNow, ok }
+let seenTop = null;          // newest capture already handled, so old ones are not re-inserted
+let lastInsert = null;       // { captureId, sourceId, citedNow, ok }
 let queue = Promise.resolve();
+const status = new Map();    // capture id -> inserted | waiting | copied | failed | undone (this session)
+let insertMsg = "";          // the last thing that happened, shown under "Writing into …"
+let insertMsgAt = 0;
+let docLabel = null;         // name of the document passages go into, or null
 
 const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const isMac = /Mac/.test(navigator.platform);
@@ -28,14 +38,38 @@ const make = (tag, cls, text) => {
   if (text != null) n.textContent = text;
   return n;
 };
+const KIND = { case: "Case", book: "Book", other: "Other" };
 
-// ---- Rendering ------------------------------------------------------------
+function ago(t) {
+  const d = new Date(t), now = new Date();
+  const days = Math.round((new Date(now.toDateString()) - new Date(d.toDateString())) / 864e5);
+  if (days <= 0) return "today";
+  if (days === 1) return "yesterday";
+  if (days < 7) return d.toLocaleDateString([], { weekday: "long" });
+  return d.toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
+// ---- Views ----------------------------------------------------------------
+
+function showView(v) {
+  view = v;
+  $("viewWelcome").hidden = v !== "welcome";
+  $("viewCapture").hidden = v !== "capture";
+  $("viewSources").hidden = v !== "sources";
+  $("viewSettings").hidden = v !== "settings";
+  document.querySelector(".views").hidden = v === "welcome";
+  document.querySelectorAll("[data-view]").forEach((b) => {
+    if (b.dataset.view === v) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
+  render();
+}
 
 function applyTheme(theme) {
   const light = theme === "light";
   document.documentElement.dataset.theme = light ? "light" : "dark";
-  $("iconSun").toggleAttribute("hidden", light);   // the sun switches to light mode
-  $("iconMoon").toggleAttribute("hidden", !light); // the moon switches back to dark
+  $("iconSun").toggleAttribute("hidden", light);
+  $("iconMoon").toggleAttribute("hidden", !light);
   const label = light ? "Switch to dark mode" : "Switch to light mode";
   $("theme").setAttribute("aria-label", label);
   $("theme").title = label;
@@ -43,13 +77,13 @@ function applyTheme(theme) {
 
 function renderStatus() {
   const b = bridgeStatus();
-  let label = "Pen not connected";
+  let label = "No pen connected";
   let battery = null;
   if (state.settings.bridgeOn && b.reachable) {
-    label = b.pen && b.pen.connected === false ? "Bridge running, pen not connected" : "Pen connected";
+    label = b.pen && b.pen.connected === false ? "Bridge on, no pen" : "Pen connected";
     if (b.pen && typeof b.pen.battery === "number") battery = b.pen.battery;
   } else if (usedDemo) {
-    label = "Demo pen";
+    label = "Example pen";
     battery = 82; // simulated
   }
   el.penStatus.textContent = label;
@@ -58,171 +92,219 @@ function renderStatus() {
     el.batteryText.textContent = `${Math.round(battery)}%`;
     el.batteryFill.setAttribute("width", String(Math.max(1, (11 * battery) / 100)));
   }
+  if (!photoBusy && !photoState) {
+    el.captureState.textContent = label === "Pen connected" ? "Listening for the pen" : "Highlight with the pen, or add a page";
+  }
   if (!state.settings.bridgeOn) el.bridgeState.textContent = "Off.";
   else el.bridgeState.textContent = b.reachable ? "Listening. The bridge is running." : "Can’t reach the bridge at this address.";
 }
 
-function renderTabs() {
-  el.tabs.replaceChildren(
-    ...state.sources.map((src) => {
-      const tab = make("div", "tab");
-      tab.setAttribute("role", "tab");
-      tab.setAttribute("aria-selected", String(src.id === state.activeId));
-      tab.tabIndex = 0;
-      tab.title = store.tabTitle(src);
-      tab.append(make("span", "name", store.tabTitle(src)));
-      tab.addEventListener("click", async () => { await store.setActive(src.id); await refresh(); });
-      tab.addEventListener("keydown", async (e) => {
-        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); await store.setActive(src.id); await refresh(); }
-      });
-      if (state.sources.length > 1) {
-        const x = make("button", "close");
-        x.type = "button";
-        x.setAttribute("aria-label", `Close ${store.tabTitle(src)}`);
-        x.innerHTML = '<svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4"/></svg>';
-        x.addEventListener("click", async (e) => { e.stopPropagation(); await store.closeSource(src.id); await refresh(); });
-        tab.append(x);
-      }
-      return tab;
-    })
-  );
-  const sel = el.tabs.querySelector('[aria-selected="true"]');
-  if (sel) sel.scrollIntoView({ block: "nearest", inline: "nearest" });
-}
+// ---- Capture view ---------------------------------------------------------
 
-function renderSections() {
-  const src = store.active(state);
-  const { settings } = state;
-  const focused = document.activeElement;
-  const keepFocus = focused && focused.classList.contains("page-input") ? focused.dataset.section : null;
-  const newest = state.captures[0];
-  el.captureTime.textContent = newest ? clock(newest.at) : "";
-
-  if (!src) { el.sections.replaceChildren(); return; }
-  const cite = hasSource(src.fields) ? formatCitation(src.fields, settings.style) : null;
-  const mine = state.captures.filter((c) => c.sourceId === src.id).reverse(); // oldest first
-
-  el.sections.replaceChildren(
-    ...src.sections.map((sec, i) => {
-      const isLast = i === src.sections.length - 1;
-      const box = el.tpl.content.firstElementChild.cloneNode(true);
-
-      const c = box.querySelector(".citation");
-      if (cite) c.innerHTML = cite.html;
-      else { c.textContent = "No source yet. Click Edit to add one."; c.classList.add("placeholder"); }
-      box.querySelector(".edit").addEventListener("click", () => openSheet("edit"));
-
-      const select = box.querySelector("select");
-      for (const s of STYLES) select.add(new Option(s, s));
-      select.value = settings.style;
-      select.addEventListener("change", async () => { await store.saveSettings({ style: select.value }); await refresh(); });
-      box.querySelector(".style-label").textContent = `${settings.style} ▾`;
-
-      // Passages in this section
-      const items = mine.filter((x) => x.sectionId === sec.id);
-      const tree = box.querySelector(".tree");
-      tree.replaceChildren(
-        ...items.map((cap) => {
-          const li = make("li");
-          if (cap.colour) { li.dataset.colour = cap.colour; li.append(make("span", "dot")); li.lastChild.title = `${cap.colour[0].toUpperCase()}${cap.colour.slice(1)} highlight`; }
-          if (cap === mine[mine.length - 1]) {
-            const q = make("p", "quote", cap.text);
-            q.contentEditable = "plaintext-only";
-            q.spellcheck = false;
-            q.setAttribute("aria-label", "Transcribed text");
-            q.addEventListener("blur", async () => {
-              const text = q.textContent.trim();
-              if (text && text !== cap.text) { await store.updateCapture(cap.id, { text }); await refresh(); }
-            });
-            li.append(q);
-          } else {
-            const b = make("button", "older", cap.text);
-            b.type = "button";
-            b.title = "Insert again";
-            if (cap.page && cap.page !== sec.page) b.append(make("span", "p", `p. ${cap.page}`));
-            b.addEventListener("click", () => enqueueInsert(cap));
-            li.append(b);
-          }
-          return li;
-        })
-      );
-      box.querySelector(".empty").hidden = !(isLast && items.length === 0);
-      box.querySelector(".demo").addEventListener("click", runDemo);
-
-      // Photo of a highlighted page (only in the last box)
-      const drop = box.querySelector(".drop");
-      if (isLast) {
-        drop.querySelector(".pick").addEventListener("click", () => $("photoInput").click());
-        drop.querySelector(".photo-state").textContent = photoState;
-        drop.classList.toggle("busy", photoBusy);
-      } else drop.remove();
-
-      // Page
-      const input = box.querySelector(".page-input");
-      input.value = sec.page || "";
-      input.dataset.section = sec.id;
-      input.setAttribute("aria-label", "Page you are reading");
-      input.addEventListener("input", () => store.setSectionPage(src.id, sec.id, input.value.trim()));
-      const np = box.querySelector(".new-page");
-      if (isLast) np.addEventListener("click", async () => {
-        await store.addSection(src.id);
-        state = await store.load();
-        render();
-        focusLastPage();
-      });
-      else np.remove();
-      return box;
-    })
-  );
-  if (keepFocus) {
-    const again = el.sections.querySelector(`.page-input[data-section="${keepFocus}"]`);
-    if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
-  }
-}
-
-function focusLastPage() {
-  const inputs = el.sections.querySelectorAll(".page-input");
-  const last = inputs[inputs.length - 1];
-  if (last) { last.focus(); last.scrollIntoView({ block: "nearest" }); }
-}
-
-function render() {
-  const { settings } = state;
-  applyTheme(settings.theme);
-  renderTabs();
-  renderSections();
-
-  const cur = state.captures[0];
-  el.insert.hidden = settings.autoInsert || !cur;
-  const mine = lastInsert && cur && lastInsert.captureId === cur.id && lastInsert.sourceId === state.activeId;
-  el.undo.hidden = !(mine && lastInsert.ok);
-  if (!mine) setInsertState("");
-
-  document.querySelectorAll("[data-layout]").forEach((b) => {
-    b.setAttribute("aria-pressed", String(b.dataset.layout === settings.layout));
+function renderSteps(src, mine) {
+  const now = !src || !hasSource(src.fields) ? 1 : mine.length ? 3 : 2;
+  document.querySelectorAll(".steps li").forEach((li) => {
+    const n = Number(li.dataset.step);
+    li.classList.toggle("done", n < now);
+    li.classList.toggle("now", n === now);
   });
 }
 
-function setInsertState(text, done = false) {
-  el.insertState.textContent = text;
-  el.insertState.classList.toggle("done", done);
+function passageMeta(cap, isNewest) {
+  const meta = make("div", "meta");
+  const st = status.get(cap.id);
+  const words = { inserted: "Inserted", waiting: "Waiting for your document", copied: "Copied", failed: "Not inserted", undone: "Undone" };
+  meta.append(make("span", null, st ? `${words[st]} ${clock(cap.at)}` : clock(cap.at)));
+  if (cap.page) meta.append(make("span", null, `p. ${cap.page}`));
+  if (cap.uncertain && cap.uncertain.length) {
+    const u = make("span", null, "Check the wording");
+    u.title = `Hard to read: ${cap.uncertain.join(", ")}`;
+    meta.append(u);
+  }
+  const again = make("button", "link", st === "inserted" ? "Insert again" : "Insert");
+  again.type = "button";
+  again.addEventListener("click", () => enqueueInsert(cap));
+  meta.append(again);
+  if (isNewest) meta.append(make("span", null, "Click the text to correct it"));
+  return meta;
+}
+
+function renderPassages(src, mine) {
+  const box = el.passages;
+  if (!mine.length) {
+    const empty = make("div", "empty");
+    empty.append(make("p", null, hasSource(src && src.fields)
+      ? "Highlight a line with the pen, or add a photo or PDF of a highlighted page."
+      : "Start by adding what you’re reading, so the citation is right."));
+    const b = make("button", "link", hasSource(src && src.fields) ? "Add an example passage" : "Add a source");
+    b.type = "button";
+    b.addEventListener("click", () => (hasSource(src && src.fields) ? runDemo() : openSheet("edit")));
+    empty.append(b);
+    box.replaceChildren(empty);
+    return;
+  }
+  const newest = mine[0];
+  const sections = [...src.sections].reverse(); // current page first
+  const out = [];
+  for (const sec of sections) {
+    const items = mine.filter((c) => c.sectionId === sec.id);
+    if (!items.length) continue;
+    const head = make("div", "page-head");
+    head.append(make("span", null, sec.page ? `Page ${sec.page}` : "No page number"));
+    head.append(make("span", null, `${items.length} passage${items.length === 1 ? "" : "s"}`));
+    const list = make("ol", "plist");
+    for (const cap of items) {
+      const li = make("li", "passage" + (cap === newest ? "" : " old"));
+      if (cap.colour) li.dataset.colour = cap.colour;
+      const q = make("p", "q");
+      const mark = make("span", "mark", cap.text);
+      q.append(mark);
+      if (cap === newest) {
+        q.contentEditable = "plaintext-only";
+        q.spellcheck = false;
+        q.setAttribute("aria-label", "Newest passage, click to correct");
+        q.addEventListener("blur", async () => {
+          const text = q.textContent.trim();
+          if (text && text !== cap.text) { await store.updateCapture(cap.id, { text }); await refresh(); }
+        });
+      }
+      li.append(q, passageMeta(cap, cap === newest));
+      list.append(li);
+    }
+    out.push(head, list);
+  }
+  box.replaceChildren(...out);
+}
+
+function renderLive() {
+  const auto = !!state.settings.autoInsert;
+  el.liveDot.classList.toggle("on", auto && !!docLabel);
+  if (!auto) el.liveText.textContent = "Paused. Passages wait here.";
+  else el.liveText.textContent = docLabel ? `Writing into ${docLabel}` : "Open a Google Doc to start writing";
+  const fresh = insertMsg && Date.now() - insertMsgAt < 8000;
+  el.liveSub.textContent = fresh ? insertMsg
+    : auto ? (docLabel ? "Each highlight goes in as you make it" : "Passages wait until a document is open")
+    : "Click Insert to put the newest one in";
+  el.pause.textContent = auto ? "Pause" : "Resume";
+  el.insert.hidden = auto || !state.captures.length;
+  const cur = state.captures[0];
+  el.undo.hidden = !(lastInsert && lastInsert.ok && cur && lastInsert.captureId === cur.id);
+}
+
+function renderCapture() {
+  const src = store.active(state);
+  const mine = state.captures.filter((c) => src && c.sourceId === src.id);
+  renderSteps(src, mine);
+  const cite = src && hasSource(src.fields) ? formatCitation(src.fields, state.settings.style) : null;
+  if (cite) { el.citation.innerHTML = cite.html; el.citation.classList.remove("placeholder"); }
+  else { el.citation.textContent = "Nothing yet"; el.citation.classList.add("placeholder"); }
+  $("changeSource").textContent = cite ? "Change" : "Add";
+  if (el.style.options.length !== STYLES.length) el.style.replaceChildren(...STYLES.map((s) => new Option(s, s)));
+  el.style.value = state.settings.style;
+  const sec = src && src.sections[src.sections.length - 1];
+  if (document.activeElement !== el.page) el.page.value = (sec && sec.page) || "";
+  $("newPage").hidden = !(sec && mine.some((c) => c.sectionId === sec.id));
+  renderPassages(src, mine);
+  renderLive();
+}
+
+// ---- Sources view ---------------------------------------------------------
+
+function sourceSummary(src) {
+  const caps = state.captures.filter((c) => c.sourceId === src.id);
+  const pages = [...new Set(caps.map((c) => parseInt(c.page, 10)).filter((n) => !Number.isNaN(n)))].sort((a, b) => a - b);
+  let s = `${caps.length} passage${caps.length === 1 ? "" : "s"}`;
+  if (pages.length) s += pages.length === 1 ? `, page ${pages[0]}` : `, pages ${pages[0]}–${pages[pages.length - 1]}`;
+  const last = caps.reduce((m, c) => Math.max(m, c.at), 0);
+  if (last) s += ` · ${ago(last)}`;
+  return { s, last };
+}
+
+function renderSources() {
+  const q = el.search.value.trim().toLowerCase();
+  const rows = state.sources
+    .map((src) => {
+      const cite = hasSource(src.fields) ? formatCitation(src.fields, state.settings.style).text : "New source, no details yet";
+      return { src, cite, ...sourceSummary(src) };
+    })
+    .filter((r) => !q || r.cite.toLowerCase().includes(q) || store.tabTitle(r.src).toLowerCase().includes(q))
+    .sort((a, b) => (b.src.id === state.activeId) - (a.src.id === state.activeId) || b.last - a.last);
+
+  el.sourceList.replaceChildren(...rows.map(({ src, cite, s }) => {
+    const li = make("li");
+    const b = make("button", "source-item");
+    b.type = "button";
+    const k = make("span", "k");
+    k.append(make("span", null, KIND[src.fields && src.fields.kind] || "Source"));
+    if (src.id === state.activeId) k.append(make("span", "cur", "Current"));
+    b.append(k, make("span", "t", cite), make("span", "s", s));
+    b.addEventListener("click", async () => { await store.setActive(src.id); state = await store.load(); showView("capture"); });
+    li.append(b);
+    return li;
+  }));
+  if (!rows.length) {
+    const li = make("li");
+    li.append(make("p", "muted", q ? "No source matches." : "No sources yet."));
+    el.sourceList.replaceChildren(li);
+  }
+
+  // Passages that match the search
+  const hits = q.length >= 2 ? state.captures.filter((c) => c.text.toLowerCase().includes(q)).slice(0, 30) : [];
+  el.hits.hidden = !hits.length;
+  if (hits.length) {
+    const nodes = [make("h2", null, `Passages (${hits.length})`)];
+    for (const c of hits) {
+      const src = state.sources.find((s) => s.id === c.sourceId);
+      const b = make("button", "hit");
+      b.type = "button";
+      const qn = make("span", "q");
+      const i = c.text.toLowerCase().indexOf(q);
+      const from = Math.max(0, i - 60);
+      qn.append((from ? "…" : "") + c.text.slice(from, i));
+      qn.append(make("mark", null, c.text.slice(i, i + q.length)));
+      qn.append(c.text.slice(i + q.length, i + q.length + 80) + (i + q.length + 80 < c.text.length ? "…" : ""));
+      b.append(qn, make("span", "s", `${store.tabTitle(src)}${c.page ? `, p. ${c.page}` : ""}`));
+      b.addEventListener("click", async () => { if (src) { await store.setActive(src.id); state = await store.load(); } showView("capture"); });
+      nodes.push(b);
+    }
+    el.hits.replaceChildren(...nodes);
+  }
+}
+
+// ---- Render ---------------------------------------------------------------
+
+function render() {
+  applyTheme(state.settings.theme);
+  renderStatus();
+  if (view === "capture") renderCapture();
+  if (view === "sources") renderSources();
+  document.querySelectorAll("[data-layout]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.layout === state.settings.layout)));
+}
+
+function setInsertState(text) {
+  insertMsg = text;
+  insertMsgAt = Date.now();
+  renderLive();
+  setTimeout(renderLive, 8100);
+}
+
+async function updateDocLabel() {
+  const doc = await activeDoc();
+  const next = doc ? `${docName(doc.tab)}${doc.app === "word" ? " (Word)" : ""}` : null;
+  if (next !== docLabel) { docLabel = next; renderLive(); }
 }
 
 let refreshing = false;
 let again = false;
 async function refresh() {
-  // Typing in a page box saves on every key; don't rebuild the box under the cursor.
   if (refreshing) { again = true; return; }
   refreshing = true;
   try {
     state = await store.load();
     if (!state.sources.length) { await store.addSource(null); state = await store.load(); }
-    const typing = document.activeElement && document.activeElement.classList.contains("page-input");
-    if (!typing) render(); else { renderTabs(); }
-    renderStatus();
-    // A new passage arrived while the panel is open: put it in the document.
-    // Several can arrive at once (one photo can hold several highlights):
-    // insert every new one, oldest first.
+    render();
+    updateDocLabel();
+    // New passages: put them in the document, oldest first.
     const top = state.captures[0];
     if (top && top.id !== seenTop) {
       const idx = seenTop ? state.captures.findIndex((c) => c.id === seenTop) : -1;
@@ -360,6 +442,7 @@ async function insertCapture(capture) {
   if (waits && !pending.some((c) => c.id === capture.id)) pending.push(capture);
   if (citeNow && (ok || (copied && !waits))) await store.markCited(src.id, true);
   lastInsert = { captureId: capture.id, sourceId: capture.sourceId, citedNow: citeNow, ok };
+  status.set(capture.id, ok ? "inserted" : waits ? "waiting" : copied ? "copied" : "failed");
   await refresh();
 
   if (ok) setInsertState(doc.tab.active ? "Inserted" : `Inserted into ${docName(doc.tab)}`, true);
@@ -387,6 +470,7 @@ function pressUndoInPage() {
 }
 
 async function undo() {
+  const lastUndoId = lastInsert && lastInsert.captureId;
   const tab = await activeDocsTab();
   let ok = false;
   if (tab) {
@@ -398,19 +482,22 @@ async function undo() {
   // If the citation went in with this passage, it was undone too.
   if (lastInsert && lastInsert.citedNow) await store.markCited(lastInsert.sourceId, false);
   lastInsert = null;
-  el.undo.hidden = true;
+  if (ok && lastUndoId) status.set(lastUndoId, "undone");
   setInsertState(ok ? "Undone" : `Press ${key("Z")} in the doc to undo.`);
+  renderCapture();
 }
 
-// ---- Citation sheet (Edit / new tab) ------------------------------------------
+// ---- Source sheet ---------------------------------------------------------
 
 let sheetMode = "edit";
+let removeArmed = false;
 
 function showKind(kind) {
   el.sourceForm.querySelectorAll("[data-kind]").forEach((d) => {
     d.hidden = !d.dataset.kind.split(" ").includes(kind);
   });
 }
+const formKind = () => (el.sourceForm.querySelector('input[name="kind"]:checked') || {}).value || "book";
 
 function openSheet(mode) {
   sheetMode = mode;
@@ -418,24 +505,25 @@ function openSheet(mode) {
   const prevKind = (src && src.fields && src.fields.kind) || "book";
   const fields = mode === "new" ? { kind: prevKind } : (src && src.fields) || { kind: "book" };
   const f = el.sourceForm;
-  for (const input of f.querySelectorAll("input, select")) input.value = fields[input.name] ?? "";
-  f.kind.value = fields.kind;
+  for (const input of f.querySelectorAll('input:not([type="radio"])')) input.value = fields[input.name] ?? "";
+  f.querySelectorAll('input[name="kind"]').forEach((r) => { r.checked = r.value === fields.kind; });
   showKind(fields.kind);
-  el.sheetTitle.textContent = mode === "new" ? "New source" : "Citation";
-  $("settings").hidden = mode === "new";
+  el.sheetTitle.textContent = mode === "new" ? "New source" : hasSource(fields) ? "Source" : "What are you reading?";
+  removeArmed = false;
+  $("removeSource").textContent = "Remove this source";
+  $("removeSource").hidden = mode === "new" || state.sources.length < 2;
   el.sheet.hidden = false;
   f.querySelector("[data-kind]:not([hidden]) input")?.focus();
 }
 
 function closeSheet() { el.sheet.hidden = true; }
 
-el.sourceForm.kind.addEventListener("change", (e) => showKind(e.target.value));
+el.sourceForm.addEventListener("change", (e) => { if (e.target.name === "kind") showKind(formKind()); });
 el.sourceForm.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const f = el.sourceForm;
-  const kind = f.kind.value;
+  const kind = formKind();
   const fields = { kind };
-  f.querySelectorAll("[data-kind]").forEach((d) => {
+  el.sourceForm.querySelectorAll("[data-kind]").forEach((d) => {
     if (!d.dataset.kind.split(" ").includes(kind)) return;
     d.querySelectorAll("input").forEach((i) => { if (i.value.trim()) fields[i.name] = i.value.trim(); });
   });
@@ -444,54 +532,90 @@ el.sourceForm.addEventListener("submit", async (e) => {
   if (sheetMode === "new" && !blank) await store.addSource(hasSource(fields) ? fields : null);
   else if (src) await store.setFields(src.id, hasSource(fields) ? fields : null);
   closeSheet();
-  await refresh();
+  state = await store.load();
+  showView("capture");
+  refresh();
 });
 $("cancel").addEventListener("click", closeSheet);
-$("addTab").addEventListener("click", () => openSheet("new"));
+$("removeSource").addEventListener("click", async () => {
+  if (!removeArmed) { removeArmed = true; $("removeSource").textContent = "Click again to remove it and its passages"; return; }
+  await store.closeSource(state.activeId);
+  closeSheet();
+  await refresh();
+});
 
 // ---- Wiring ---------------------------------------------------------------
+
+document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
+$("changeSource").addEventListener("click", () => openSheet("edit"));
+$("newSource").addEventListener("click", () => openSheet("new"));
+$("pickFile").addEventListener("click", () => $("photoInput").click());
+el.search.addEventListener("input", renderSources);
+
+el.style.addEventListener("change", async () => { await store.saveSettings({ style: el.style.value }); await refresh(); });
+el.page.addEventListener("input", async () => {
+  const src = store.active(state);
+  if (!src) return;
+  const sec = src.sections[src.sections.length - 1];
+  await store.setSectionPage(src.id, sec.id, el.page.value.trim());
+});
+$("newPage").addEventListener("click", async () => {
+  const src = store.active(state);
+  if (!src) return;
+  await store.addSection(src.id);
+  await refresh();
+  el.page.focus();
+});
 
 $("theme").addEventListener("click", async () => {
   await store.saveSettings({ theme: state.settings.theme === "light" ? "dark" : "light" });
   await refresh();
 });
-
 document.querySelectorAll("[data-layout]").forEach((b) =>
-  b.addEventListener("click", async () => {
-    await store.saveSettings({ layout: b.dataset.layout });
-    await refresh();
-  })
+  b.addEventListener("click", async () => { await store.saveSettings({ layout: b.dataset.layout }); await refresh(); })
 );
 
 el.insert.addEventListener("click", () => state.captures[0] && enqueueInsert(state.captures[0]));
 el.undo.addEventListener("click", undo);
+el.pause.addEventListener("click", async () => {
+  const on = !state.settings.autoInsert;
+  await store.saveSettings({ autoInsert: on });
+  el.autoInsert.checked = on;
+  await refresh();
+  if (on) flushPending();
+});
 
 async function runDemo() {
   usedDemo = true;
   await demoCapture();
+  showView("capture");
   await refresh();
 }
-$("demo").addEventListener("click", async () => { closeSheet(); await runDemo(); });
+$("demo").addEventListener("click", runDemo);
 
 $("manualAdd").addEventListener("click", async () => {
   const text = $("manualText").value.trim();
   if (!text) return;
   $("manualText").value = "";
-  closeSheet();
   await receiveCapture(text);
+  showView("capture");
   await refresh();
 });
 
 $("clear").addEventListener("click", async () => {
+  if ($("clear").dataset.armed !== "1") { $("clear").dataset.armed = "1"; $("clear").textContent = "Click again to delete everything"; return; }
+  $("clear").dataset.armed = "";
+  $("clear").textContent = "Clear all sources and passages";
   await store.clearAll();
   lastInsert = null;
-  closeSheet();
+  status.clear();
   await refresh();
 });
 
 el.autoInsert.addEventListener("change", async () => {
   await store.saveSettings({ autoInsert: el.autoInsert.checked });
   await refresh();
+  if (el.autoInsert.checked) flushPending();
 });
 el.bridgeOn.addEventListener("change", async () => {
   applyBridge(await store.saveSettings({ bridgeOn: el.bridgeOn.checked }));
@@ -506,16 +630,25 @@ function applyBridge(settings) {
   else { stopBridge(); renderStatus(); }
 }
 
+// Introduction
+$("welcomeStart").addEventListener("click", async () => {
+  await store.saveSettings({ onboarded: true });
+  state = await store.load();
+  showView("capture");
+  openSheet("edit");
+});
+$("welcomeDemo").addEventListener("click", async () => {
+  await store.saveSettings({ onboarded: true });
+  await runDemo();
+});
+$("showWelcome").addEventListener("click", () => showView("welcome"));
+
 // Changes from elsewhere (the bridge, another window) show up here too.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && (changes.captures || changes.settings || changes.sources || changes.activeId)) refresh();
 });
-// When you leave a page box, redraw everything.
-document.addEventListener("focusout", (e) => {
-  if (e.target.classList && e.target.classList.contains("page-input")) setTimeout(refresh, 0);
-});
 
-// ---- Photo of a highlighted page ----------------------------------------
+// ---- Photo or PDF of a highlighted page -----------------------------------
 
 let photoState = "";
 let photoBusy = false;
@@ -523,13 +656,11 @@ let photoBusy = false;
 function setPhotoState(text, busy = photoBusy) {
   photoState = text;
   photoBusy = busy;
-  const box = el.sections.querySelector(".drop");
-  if (box) {
-    box.querySelector(".photo-state").textContent = text;
-    box.classList.toggle("busy", busy);
-  }
+  el.captureState.textContent = text || "";
+  el.captureState.classList.toggle("busy", busy);
+  if (!text) renderStatus();
+  if (!busy && text) setTimeout(() => { if (!photoBusy && photoState === text) setPhotoState(""); }, 10000);
 }
-
 const isPdf = (f) => f && (f.type === "application/pdf" || /\.pdf$/i.test(f.name || ""));
 const isImage = (f) => f && (f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name || ""));
 
@@ -560,7 +691,7 @@ async function handlePhoto(file) {
     }
     let total = 0;
     for (const pg of pages) {
-      // A new page starts a new grey box.
+      // A new page starts a new section.
       const data = await store.load();
       const src = store.active(data);
       if (src && pg.page) {
@@ -579,6 +710,7 @@ async function handlePhoto(file) {
     let msg = `${total} passage${total === 1 ? "" : "s"} from ${where}.`;
     if (truncated) msg += " Only the first 400 pages were read.";
     setPhotoState(msg, false);
+    showView("capture");
     await refresh();
   } catch (e) {
     console.error(e);
@@ -596,14 +728,15 @@ $("photoInput").addEventListener("change", (e) => {
 document.addEventListener("dragover", (e) => {
   if (!e.dataTransfer || ![...e.dataTransfer.types].includes("Files")) return;
   e.preventDefault();
-  document.body.classList.add("dragging");
+  $("dropHint").hidden = false;
 });
 document.addEventListener("dragleave", (e) => {
-  if (e.relatedTarget == null) document.body.classList.remove("dragging");
+  if (e.relatedTarget == null) $("dropHint").hidden = true;
 });
 document.addEventListener("drop", (e) => {
-  document.body.classList.remove("dragging");
+
   const f = [...(e.dataTransfer ? e.dataTransfer.files : [])].find((x) => isImage(x) || isPdf(x));
+  $("dropHint").hidden = true;
   if (!f) return;
   e.preventDefault();
   handlePhoto(f);
@@ -629,9 +762,16 @@ window.marqit = {
   $("version").textContent = chrome.runtime.getManifest().version;
   state = await store.load();
   seenTop = state.captures[0] ? state.captures[0].id : null; // don't re-insert what was there before
-  await refresh();
   el.autoInsert.checked = !!state.settings.autoInsert;
   el.bridgeOn.checked = !!state.settings.bridgeOn;
   el.bridgeUrl.value = state.settings.bridgeUrl;
+  const fresh = !state.settings.onboarded && !state.captures.length && !state.sources.some((s) => hasSource(s.fields));
+  showView(fresh ? "welcome" : "capture");
+  await refresh();
   applyBridge(state.settings);
 })();
+
+// Keep "Writing into …" up to date as documents are opened, renamed or closed.
+chrome.tabs.onActivated.addListener(() => updateDocLabel());
+chrome.tabs.onUpdated.addListener((_id, info) => { if (info.title || info.url || info.status === "complete") updateDocLabel(); });
+chrome.tabs.onRemoved.addListener(() => setTimeout(updateDocLabel, 100));
