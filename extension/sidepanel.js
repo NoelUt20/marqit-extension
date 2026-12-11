@@ -704,6 +704,7 @@ async function handlePhoto(file) {
       onProgress: ({ stage, progress }) => {
         if (stage === "Starting the reader") setPhotoState("Getting ready…", true);
         else if (stage.startsWith("Reading page")) setPhotoState(`${stage}…`, true);
+        else if (stage === "Reading highlighted lines") setPhotoState("Reading the highlighted lines…", true);
         else if (stage === "Reading" && progress != null) setPhotoState(`Reading… ${Math.round(progress * 100)}%`, true);
       },
     };

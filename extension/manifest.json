@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "MarqIt",
   "short_name": "MarqIt",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Puts the text you highlight with the MarqIt pen, or in a photo of a page, into Google Docs or Word, with the citation.",
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"

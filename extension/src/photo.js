@@ -21,6 +21,7 @@ import Tesseract from "../lib/tesseract/tesseract.esm.min.js";
 const { createWorker } = Tesseract;
 import { measureWord, classifyWords, greyOf } from "./style.js";
 import { findHeadings } from "./format.js";
+import { readBands, bandPassages } from "./bands.js";
 
 const MAX_SIDE = 2600;          // big phone photos are scaled down to this
 const HIGHLIGHT_SHARE = 0.4;    // share of the paper behind a word that must be coloured
@@ -69,6 +70,143 @@ async function toCanvas(blob) {
   ctx.drawImage(bitmap, 0, 0, w, h);
   bitmap.close();
   return { canvas, ctx, w, h };
+}
+
+// Evens out a photo taken under warm, dim or uneven light: the paper becomes
+// a plain light grey everywhere, so a faint highlighter shows up as colour and
+// the letters stand out evenly. Two smooth maps are worked out from the page:
+// how bright the paper is, and what tint the light gives it (most of any
+// large area is bare paper, so its middle tint is the paper's).
+export function flatten(src, w, h) {
+  const s = src.data;
+  const mx = new Uint8ClampedArray(w * h);
+  for (let i = 0, p = 0; p < w * h; i += 4, p++) mx[p] = Math.max(s[i], s[i + 1], s[i + 2]);
+
+  // Paper brightness: 90th percentile in small tiles, smoothed.
+  const bright = tileMap(w, h, Math.max(16, Math.round(Math.max(w, h) / 50)), (x0, y0, x1, y1) => {
+    const hist = new Uint32Array(256);
+    let n = 0;
+    for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) { hist[mx[y * w + x]]++; n++; }
+    let k = n * 0.1, v = 255;
+    while (v > 0 && (k -= hist[v]) > 0) v--;
+    return Math.max(40, v);
+  });
+  // Paper tint: middle red/green and blue/green of the paper pixels in big tiles.
+  const T = Math.max(32, Math.round(Math.max(w, h) / 12));
+  const tint = (ch) => tileMap(w, h, T, (x0, y0, x1, y1) => {
+    const vals = [];
+    for (let y = y0; y < y1; y += 4) for (let x = x0; x < x1; x += 4) {
+      const p = y * w + x;
+      if (mx[p] < 0.75 * bright.at(x, y)) continue; // letters and shadows
+      const i = p * 4;
+      vals.push((s[i + ch] + 1) / (s[i + 1] + 1));
+    }
+    if (vals.length < 20) return null;
+    vals.sort((a, b) => a - b);
+    return vals[vals.length >> 1];
+  });
+  const tr = tint(0), tb = tint(2);
+  const out = new ImageData(w, h);
+  const d = out.data;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x, i = p * 4;
+      const k = 240 / bright.at(x, y);
+      d[i] = ((s[i] + 1) / tr.at(x, y) - 1) * k;
+      d[i + 1] = s[i + 1] * k;
+      d[i + 2] = ((s[i + 2] + 1) / tb.at(x, y) - 1) * k;
+      d[i + 3] = 255;
+    }
+  }
+  return out;
+}
+
+// A value per tile (fn may return null: filled from the rest), smoothed with
+// a 3×3 median and read back with bilinear interpolation via .at(x, y).
+function tileMap(w, h, T, fn) {
+  const tw = Math.ceil(w / T), th = Math.ceil(h / T);
+  let g = new Array(tw * th);
+  for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++) {
+    g[j * tw + i] = fn(i * T, j * T, Math.min(w, (i + 1) * T), Math.min(h, (j + 1) * T));
+  }
+  const known = g.filter((v) => v != null).sort((a, b) => a - b);
+  const fill = known.length ? known[known.length >> 1] : 1;
+  g = g.map((v) => (v == null ? fill : v));
+  const m = new Float32Array(tw * th);
+  for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++) {
+    const n = [];
+    for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) {
+      const jj = Math.min(th - 1, Math.max(0, j + b)), ii = Math.min(tw - 1, Math.max(0, i + a));
+      n.push(g[jj * tw + ii]);
+    }
+    n.sort((p, q) => p - q);
+    m[j * tw + i] = n[4];
+  }
+  return {
+    at(x, y) {
+      const fx = Math.min(tw - 1, Math.max(0, x / T - 0.5)), fy = Math.min(th - 1, Math.max(0, y / T - 0.5));
+      const i0 = Math.floor(fx), j0 = Math.floor(fy), i1 = Math.min(tw - 1, i0 + 1), j1 = Math.min(th - 1, j0 + 1);
+      const ax = fx - i0, ay = fy - j0;
+      return (m[j0 * tw + i0] * (1 - ax) + m[j0 * tw + i1] * ax) * (1 - ay) + (m[j1 * tw + i0] * (1 - ax) + m[j1 * tw + i1] * ax) * ay;
+    },
+  };
+}
+
+// How colourful bare paper is in this picture (noise, leftover tint): a
+// highlight has to be clearly more colourful than that.
+export function paperSat(img, w, h) {
+  const d = img.data, vals = [];
+  for (let y = 0; y < h; y += 6) for (let x = 0; x < w; x += 6) {
+    const i = (y * w + x) * 4;
+    const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
+    if (mx < 150) continue;
+    vals.push((mx - mn) / mx);
+  }
+  vals.sort((a, b) => a - b);
+  const med = vals.length ? vals[vals.length >> 1] : 0;
+  return Math.min(0.22, Math.max(0.05, med * 2.5));
+}
+
+// The angle (degrees) the lines of text slope at: the turn at which the
+// rows of ink line up best (dark rows and light gaps alternate most sharply).
+export function skewAngle(img, w, h) {
+  const k = Math.max(1, Math.round(Math.max(w, h) / 900));
+  const sw = Math.floor(w / k), sh = Math.floor(h / k), d = img.data;
+  const pts = [];
+  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+    const i = ((y * k) * w + x * k) * 4;
+    if (Math.max(d[i], d[i + 1], d[i + 2]) < 120) pts.push(x - sw / 2, y - sh / 2);
+  }
+  if (pts.length < 200) return 0;
+  const score = (deg) => {
+    const a = (deg * Math.PI) / 180, c = Math.cos(a), sn = Math.sin(a);
+    const H = Math.ceil(Math.hypot(sw, sh)) + 2, rows = new Float32Array(H);
+    for (let i = 0; i < pts.length; i += 2) {
+      const r = Math.round(-pts[i] * sn + pts[i + 1] * c + H / 2);
+      if (r >= 0 && r < H) rows[r]++;
+    }
+    let sum = 0;
+    for (let r = 1; r < H; r++) sum += (rows[r] - rows[r - 1]) ** 2;
+    return sum;
+  };
+  let best = 0, bs = -1;
+  for (let deg = -10; deg <= 10; deg += 0.5) { const v = score(deg); if (v > bs) { bs = v; best = deg; } }
+  for (let deg = best - 0.4; deg <= best + 0.4; deg += 0.1) { const v = score(deg); if (v > bs) { bs = v; best = deg; } }
+  return Math.round(best * 10) / 10;
+}
+
+// Turn the picture so the lines run level.
+export function rotate(img, w, h, deg) {
+  const src = new OffscreenCanvas(w, h);
+  src.getContext("2d").putImageData(img, 0, 0);
+  const c = new OffscreenCanvas(w, h);
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.fillStyle = "rgb(240,240,240)";
+  ctx.fillRect(0, 0, w, h);
+  ctx.translate(w / 2, h / 2);
+  ctx.rotate((-deg * Math.PI) / 180);
+  ctx.drawImage(src, -w / 2, -h / 2);
+  return ctx.getImageData(0, 0, w, h);
 }
 
 // Highlighter ink becomes as light as the paper; dark print stays dark.
@@ -221,22 +359,50 @@ export function findPageNumber(lines, h) {
     if (line.mid < h * EDGE || line.mid > h * (1 - EDGE)) candidates.push({ text: m[1], conf: line.conf == null ? 100 : line.conf });
   }
   candidates.sort((a, b) => b.conf - a.conf);
-  return candidates[0] ? candidates[0].text : null;
+  if (candidates[0]) return candidates[0].text;
+  // A running head with the number at its end or start, as in books:
+  // "Inledning – aktörer, funktioner 63" or "64 Kapitel 2". On a photo the
+  // page often sits a little lower, so the top fifth is searched.
+  const top = lines.filter((l) => l.mid < h * 0.2).sort((a, b) => a.mid - b.mid);
+  for (const line of top.slice(0, 3)) {
+    const m = /(?:^|\s)(\d{1,4})\s*$/.exec(line.text.trim()) || /^(\d{1,4})\s+\p{L}/u.exec(line.text.trim());
+    if (m && line.text.trim().length > 8) return m[1];
+  }
+  return null;
+}
+
+// The page number from the top or bottom line of print read on its own
+// (bands.js), for photos where the whole-page reading missed it.
+function edgePageNumber(edges) {
+  for (const e of edges || []) {
+    const t = e.text.trim();
+    // at the foot only a number on its own (footnotes start with numbers too)
+    const m = PAGE_RE.exec(t) || (e.top && (/(?:^|\s)(\d{1,4})$/.exec(t) || /^(\d{1,4})\s+\p{L}/u.exec(t)));
+    if (m) return m[1];
+  }
+  return null;
 }
 
 // Photo of a page: returns { page, passages: [{ text, colour, uncertain }] }
 export async function readPhoto(blob, opts = {}) {
   opts.onProgress && opts.onProgress({ stage: "Opening photo" });
   const { ctx, w, h } = await toCanvas(blob);
-  return readCanvas(ctx, w, h, opts);
+  return readCanvas(ctx, w, h, { bands: true, ...opts });
 }
 
 // Any page already drawn on a canvas (a photo, or a scanned PDF page).
-export async function readCanvas(ctx, w, h, { lang = "swe+eng", onProgress } = {}) {
+export async function readCanvas(ctx, w, h, { lang = "swe+eng", onProgress, bands = false } = {}) {
   const say = (stage, progress = null) => onProgress && onProgress({ stage, progress });
-  const colour = ctx.getImageData(0, 0, w, h);
+  // The colours are judged on an evened-out copy (warm or dim light would
+  // otherwise hide a highlight or tint the whole page); the letters are read
+  // from the picture as taken, turned level if the page is clearly tilted.
+  let raw = ctx.getImageData(0, 0, w, h);
+  let colour = flatten(raw, w, h);
+  const tilt = skewAngle(colour, w, h);
+  if (Math.abs(tilt) >= 1) { colour = rotate(colour, w, h, tilt); raw = rotate(raw, w, h, tilt); }
+  const minSat = paperSat(colour, w, h);
 
-  const plain = inkFree(colour, w, h);
+  const plain = inkFree(raw, w, h);
   const grey = new OffscreenCanvas(w, h);
   grey.getContext("2d").putImageData(plain, 0, 0);
   const greyBlob = await grey.convertToBlob({ type: "image/png" });
@@ -268,7 +434,7 @@ export async function readCanvas(ctx, w, h, { lang = "swe+eng", onProgress } = {
             x0: Math.max(0, b.x0), y0: Math.max(0, b.y0),
             x1: Math.min(w, b.x1), y1: Math.min(h, b.y1),
           };
-          lw.push({ text, conf: word.confidence, line: lineNo, colour: wordColour(colour, w, box), bbox: box });
+          lw.push({ text, conf: word.confidence, line: lineNo, colour: wordColour(colour, w, box, minSat), bbox: box });
         }
         // The line's type size: the middle word height on the line.
         const hs = lw.map((x) => x.bbox.y1 - x.bbox.y0).sort((a, b) => a - b);
@@ -305,9 +471,35 @@ export async function readCanvas(ctx, w, h, { lang = "swe+eng", onProgress } = {
   for (const wd of words) wd.m = measureWord(g, w, wd.bbox, wd.lineH);
   classifyWords(words);
 
+  let passages = groupPassages(words);
+
+  // Photos: also read each highlighted line on its own (see bands.js) and
+  // keep whichever reading the reader is surer of.
+  let byLine = null;
+  if (bands) {
+    const sizes = lineInfo.filter((l) => l.words.length >= 3).map((l) => l.size).sort((a, b) => a - b);
+    const lineH = sizes.length ? sizes[sizes.length >> 1] : 0;
+    const full = lineInfo.filter((l) => l.words.length >= 4);
+    const lefts = full.map((l) => Math.min(...l.words.map((x) => x.bbox.x0))).sort((a, b) => a - b);
+    const rights = full.map((l) => Math.max(...l.words.map((x) => x.bbox.x1))).sort((a, b) => a - b);
+    const textLeft = lefts.length ? lefts[Math.floor(lefts.length * 0.2)] : 0;
+    const textRight = rights.length ? rights[Math.floor(rights.length * 0.8)] : w;
+    say("Reading highlighted lines");
+    const lns = await readBands(colour, w, h, { worker, minSat, pitch: isFinite(usual) ? usual : lineH * 1.2 });
+    byLine = bandPassages(lns, lns.left ?? textLeft, lns.right ?? textRight);
+    const hl = words.filter((x) => x.colour);
+    const fullConf = hl.length ? hl.reduce((a, x) => a + (x.conf || 0), 0) / hl.length : 0;
+    const lineConf = byLine.length ? byLine.reduce((a, x) => a + x.conf, 0) / byLine.length : 0;
+    if (byLine.length && lineConf > fullConf + 3) {
+      passages = byLine.map((x) => ({ text: x.text, html: null, colour: x.colour, uncertain: [], isHeading: 0, heading: null }));
+    }
+    byLine = { fullConf, lineConf, lines: lns, edges: lns.edges };
+  }
+
   return {
-    page: findPageNumber(lines, h),
-    passages: groupPassages(words),
+    page: findPageNumber(lines, h) || edgePageNumber(byLine && byLine.edges),
+    passages,
+    byLine,
     size: { w, h },
     words, // for testing
 
