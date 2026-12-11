@@ -4,7 +4,8 @@
 // sources:  one per tab. { id, fields: { kind, ... }, cited, sections: [{ id, page }] }
 //           `cited` turns true once the source's citation is in the document,
 //           so it is only inserted once. Each section is one grey box.
-// captures: newest first. { id, text, page, sourceId, sectionId, at }
+// captures: newest first. { id, text, page, sourceId, sectionId, at, colour?, uncertain? }
+//           colour is the highlighter colour when the text came from a photo.
 
 const DEFAULTS = {
   sources: [],
@@ -107,7 +108,7 @@ export async function setSectionPage(sourceId, sectionId, page) {
   })));
 }
 
-export async function addCapture({ text, page, source }) {
+export async function addCapture({ text, page, source, colour, uncertain }) {
   let data = await load();
   let target = active(data);
   // Text from the bridge (or the demo) may say which source it is from.
@@ -135,6 +136,8 @@ export async function addCapture({ text, page, source }) {
     sectionId: section.id,
     at: Date.now(),
   };
+  if (colour) capture.colour = colour;
+  if (uncertain && uncertain.length) capture.uncertain = uncertain;
   data = await load();
   await chrome.storage.local.set({ captures: [capture, ...data.captures].slice(0, MAX_CAPTURES) });
   return capture;

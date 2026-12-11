@@ -45,10 +45,23 @@ Prefer to insert by hand? Turn off **Insert into the document automatically** un
 | Other sites (Notion, email) | Copy only: each passage is put on the clipboard, then you paste. |
 | "Demo pen" and its 82% battery | Simulated, with sample passages from *Marbury v. Madison*. The pinpoint pages in the demo are placeholders. |
 | The pen itself | Not built yet. Text comes in by hand or through the pen bridge. |
+| Reading highlights from a photo or PDF | Real. Tested on a Supreme Court judgment PDF with Word highlights and on simulated phone photos. Not yet tested on real phone photos of book pages. |
 | Recognising which book a passage is from | Not built. You set the source yourself. |
+
+## Photos and PDFs of highlighted pages
+
+No pen yet? Drop a **photo** or a **PDF** of a highlighted page onto the panel (or click **choose one**, or paste a screenshot with Cmd/Ctrl+V). MarqIt finds the highlighted text, reads it, takes the page number from the page, and adds each highlight as its own passage. With automatic insert on, they go straight into your doc.
+
+- **PDFs with text in them** (a judgment saved from Word, an article from a database): the exact words are taken from the PDF, so there are no reading mistakes. Every page is checked, and each page with highlights gets its own grey box. Takes about a second.
+- **Photos and scanned PDFs**: the text is read by Tesseract, which is built into the extension. English and Swedish. A few seconds per page. Check the text, and click it to fix a word.
+- Different highlighter colours (yellow, green, pink, orange, blue) are noticed and shown as a small dot next to the passage.
+- A highlight stops at a new paragraph or heading, so a highlighted heading becomes its own passage.
+- Everything happens on your computer. The photo or PDF is never uploaded.
+- Chrome can't open HEIC photos (the iPhone default). Save as JPG first, or AirDrop to a Mac, which usually converts.
 
 ## Getting text in
 
+- **Photo or PDF:** drop it on the panel. See above.
 - **Demo:** **Try a demo** when the panel is empty, or Edit → **Demo**.
 - **By hand:** Edit → **Add text by hand**, paste a passage, **Add**.
 - **Pen bridge:** for the DIY prototype or any script on your computer. See below.
@@ -123,3 +136,8 @@ git tag v0.3.0 && git push origin v0.3.0
 ```
 
 The Release workflow builds the zip and attaches it to a GitHub Release.
+
+## Third-party code
+
+- [Tesseract.js](https://github.com/naptha/tesseract.js) 6.0.1 and its English and Swedish language data (Apache 2.0), in `extension/lib/tesseract`.
+- [PDF.js](https://github.com/mozilla/pdf.js) 4.10.38 (Apache 2.0), in `extension/lib/pdfjs`.

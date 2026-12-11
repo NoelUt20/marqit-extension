@@ -252,3 +252,39 @@ label.check input { width: auto; accent-color: #f5f5f5; }
   color: var(--soft); margin-left: 4px;
 }
 .status .theme:hover { color: var(--text); background: var(--surface); }
+
+/* ---- Photo of a highlighted page ---- */
+.drop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 10px 0 2px;
+  padding: 10px 12px;
+  border: 1px dashed var(--field-border);
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.drop svg { color: var(--icon); flex: none; }
+.drop .pick { font-size: inherit; padding: 0; }
+.drop .photo-state { flex-basis: 100%; color: var(--text-3); }
+.drop .photo-state:empty { display: none; }
+.drop.busy .photo-state { color: var(--yellow); }
+body.dragging .drop { border-color: var(--yellow); color: var(--text-2); }
+
+/* Highlighter colour of a passage that came from a photo */
+.tree .dot {
+  position: absolute;
+  left: 14px;
+  top: 17px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dot);
+}
+.tree li[data-colour="yellow"] { --dot: #f2c230; }
+.tree li[data-colour="green"]  { --dot: #5ccf6a; }
+.tree li[data-colour="pink"]   { --dot: #f27ab0; }
+.tree li[data-colour="orange"] { --dot: #f59a3c; }
+.tree li[data-colour="blue"]   { --dot: #5aa9f0; }

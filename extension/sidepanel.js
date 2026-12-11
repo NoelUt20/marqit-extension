@@ -1,6 +1,8 @@
 import { STYLES, formatCitation, hasSource, buildInsert } from "./src/citation.js";
 import * as store from "./src/store.js";
 import { demoCapture, receiveCapture, startBridge, stopBridge, bridgeStatus } from "./src/pen.js";
+import { readPhoto } from "./src/photo.js";
+import { readPdf } from "./src/pdf.js";
 
 const $ = (id) => document.getElementById(id);
 const el = {
@@ -122,6 +124,7 @@ function renderSections() {
       tree.replaceChildren(
         ...items.map((cap) => {
           const li = make("li");
+          if (cap.colour) { li.dataset.colour = cap.colour; li.append(make("span", "dot")); li.lastChild.title = `${cap.colour[0].toUpperCase()}${cap.colour.slice(1)} highlight`; }
           if (cap === mine[mine.length - 1]) {
             const q = make("p", "quote", cap.text);
             q.contentEditable = "plaintext-only";
@@ -145,6 +148,14 @@ function renderSections() {
       );
       box.querySelector(".empty").hidden = !(isLast && items.length === 0);
       box.querySelector(".demo").addEventListener("click", runDemo);
+
+      // Photo of a highlighted page (only in the last box)
+      const drop = box.querySelector(".drop");
+      if (isLast) {
+        drop.querySelector(".pick").addEventListener("click", () => $("photoInput").click());
+        drop.querySelector(".photo-state").textContent = photoState;
+        drop.classList.toggle("busy", photoBusy);
+      } else drop.remove();
 
       // Page
       const input = box.querySelector(".page-input");
@@ -210,10 +221,14 @@ async function refresh() {
     if (!typing) render(); else { renderTabs(); }
     renderStatus();
     // A new passage arrived while the panel is open: put it in the document.
+    // Several can arrive at once (one photo can hold several highlights):
+    // insert every new one, oldest first.
     const top = state.captures[0];
     if (top && top.id !== seenTop) {
+      const idx = seenTop ? state.captures.findIndex((c) => c.id === seenTop) : -1;
+      const fresh = (idx === -1 ? [top] : state.captures.slice(0, idx)).reverse();
       seenTop = top.id;
-      if (state.settings.autoInsert) enqueueInsert(top);
+      if (state.settings.autoInsert) fresh.forEach((c) => enqueueInsert(c));
     }
   } finally {
     refreshing = false;
@@ -257,12 +272,18 @@ async function activeDocsTab() {
 }
 
 async function sendToTab(tab, msg) {
+  let res = null;
+  try { res = await chrome.tabs.sendMessage(tab.id, msg); } catch { res = null; }
+  if (res) return res;
+  // Nothing answered. Either the tab was open before MarqIt was installed, or
+  // MarqIt was updated, reloaded or restarted since the tab opened, which cuts
+  // the old script off. Add a fresh copy and try once more.
   try {
-    return await chrome.tabs.sendMessage(tab.id, msg);
-  } catch {
-    // The tab was open before MarqIt was installed: add the script now.
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content/docs.js"] });
-    return chrome.tabs.sendMessage(tab.id, msg);
+    return await chrome.tabs.sendMessage(tab.id, msg);
+  } catch (e) {
+    console.warn("MarqIt couldn't reach the Google Doc", e);
+    return null;
   }
 }
 
@@ -459,10 +480,114 @@ document.addEventListener("focusout", (e) => {
   if (e.target.classList && e.target.classList.contains("page-input")) setTimeout(refresh, 0);
 });
 
+// ---- Photo of a highlighted page ----------------------------------------
+
+let photoState = "";
+let photoBusy = false;
+
+function setPhotoState(text, busy = photoBusy) {
+  photoState = text;
+  photoBusy = busy;
+  const box = el.sections.querySelector(".drop");
+  if (box) {
+    box.querySelector(".photo-state").textContent = text;
+    box.classList.toggle("busy", busy);
+  }
+}
+
+const isPdf = (f) => f && (f.type === "application/pdf" || /\.pdf$/i.test(f.name || ""));
+const isImage = (f) => f && (f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name || ""));
+
+// A photo of a page, or a PDF with highlights in it.
+async function handlePhoto(file) {
+  if (!file || photoBusy) return;
+  const pdf = isPdf(file);
+  setPhotoState(pdf ? "Opening PDF…" : "Opening photo…", true);
+  try {
+    const opts = {
+      lang: state.settings.ocrLang || "eng+swe",
+      onProgress: ({ stage, progress }) => {
+        if (stage === "Starting the reader") setPhotoState("Getting ready…", true);
+        else if (stage.startsWith("Reading page")) setPhotoState(`${stage}…`, true);
+        else if (stage === "Reading" && progress != null) setPhotoState(`Reading… ${Math.round(progress * 100)}%`, true);
+      },
+    };
+    let pages;
+    let truncated = false;
+    if (pdf) ({ pages, truncated } = await readPdf(file, opts));
+    else {
+      const r = await readPhoto(file, opts);
+      pages = r.passages.length ? [{ page: r.page, passages: r.passages }] : [];
+    }
+    if (!pages.length) {
+      setPhotoState(pdf ? "No highlighted text found in that PDF." : "No highlighted text found in that photo.", false);
+      return;
+    }
+    let total = 0;
+    for (const pg of pages) {
+      // A new page starts a new grey box.
+      const data = await store.load();
+      const src = store.active(data);
+      if (src && pg.page) {
+        const sec = src.sections[src.sections.length - 1];
+        const used = data.captures.some((c) => c.sectionId === sec.id);
+        if (used && sec.page && sec.page !== pg.page) await store.addSection(src.id);
+      }
+      for (const p of pg.passages) {
+        await receiveCapture(p.text, { page: pg.page || undefined, colour: p.colour, uncertain: p.uncertain });
+        total += 1;
+      }
+    }
+    const where = pages.length > 1
+      ? `${pages.length} pages`
+      : pages[0].page ? `page ${pages[0].page}` : pdf ? "the PDF" : "the photo";
+    let msg = `${total} passage${total === 1 ? "" : "s"} from ${where}.`;
+    if (truncated) msg += " Only the first 400 pages were read.";
+    setPhotoState(msg, false);
+    await refresh();
+  } catch (e) {
+    console.error(e);
+    setPhotoState(e.userMessage || (pdf ? "Couldn’t read that PDF." : "Couldn’t read that photo."), false);
+  }
+}
+
+$("photoInput").addEventListener("change", (e) => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = "";
+  handlePhoto(f);
+});
+
+// Drop a photo anywhere on the panel.
+document.addEventListener("dragover", (e) => {
+  if (!e.dataTransfer || ![...e.dataTransfer.types].includes("Files")) return;
+  e.preventDefault();
+  document.body.classList.add("dragging");
+});
+document.addEventListener("dragleave", (e) => {
+  if (e.relatedTarget == null) document.body.classList.remove("dragging");
+});
+document.addEventListener("drop", (e) => {
+  document.body.classList.remove("dragging");
+  const f = [...(e.dataTransfer ? e.dataTransfer.files : [])].find((x) => isImage(x) || isPdf(x));
+  if (!f) return;
+  e.preventDefault();
+  handlePhoto(f);
+});
+
+// Paste a screenshot or copied photo with Cmd/Ctrl+V.
+document.addEventListener("paste", (e) => {
+  if (e.target && (e.target.isContentEditable || /^(INPUT|TEXTAREA)$/.test(e.target.tagName))) return;
+  const item = [...(e.clipboardData ? e.clipboardData.items : [])].find((x) => x.type.startsWith("image/"));
+  if (!item) return;
+  e.preventDefault();
+  handlePhoto(item.getAsFile());
+});
+
 // A hook for developers: in the panel's DevTools console,
 //   marqit.receive("Some text", { page: "12", source: { kind: "other", text: "Source" } })
 window.marqit = {
   receive: async (text, opts) => { await receiveCapture(text, opts); await refresh(); },
+  photo: handlePhoto,
 };
 
 (async function init() {

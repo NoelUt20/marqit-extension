@@ -1,6 +1,7 @@
 // Where captured text comes from.
 //
-// The marqit pen does not exist yet, so there are three ways in today:
+// The marqit pen does not exist yet, so there are four ways in today
+// (a photo of a highlighted page is the fourth, see photo.js):
 //   1. Demo pen      - built-in sample passages (simulated).
 //   2. By hand       - paste or type text in Settings (real, manual).
 //   3. Pen bridge    - a small local program (bridge/marqit_bridge.py) that the
@@ -51,9 +52,9 @@ let demoIndex = 0;
 
 // page and source are optional: without them the page box and the current
 // source are used.
-export async function receiveCapture(text, { page, source } = {}) {
+export async function receiveCapture(text, { page, source, colour, uncertain } = {}) {
   if (!text || !String(text).trim()) return null;
-  return addCapture({ text, page, source });
+  return addCapture({ text, page, source, colour, uncertain });
 }
 
 export async function demoCapture() {

@@ -6,8 +6,12 @@
 // and the side panel falls back to the clipboard (press Cmd/Ctrl+V yourself).
 
 (() => {
-  if (window.__marqitDocsReady) return;
-  window.__marqitDocsReady = true;
+  // After MarqIt is updated, reloaded or restarted, the copy of this script
+  // already in the page is cut off from the extension and stops answering.
+  // The panel then adds a fresh copy. It must take over rather than stop
+  // because an older copy ran here before, so the old listener is dropped.
+  const previous = window.__marqitDocsListener;
+  if (previous) { try { chrome.runtime.onMessage.removeListener(previous); } catch { /* old copy is dead */ } }
 
   function editorTarget() {
     const frame = document.querySelector("iframe.docs-texteventtarget-iframe");
@@ -28,9 +32,11 @@
     return { ok: event.defaultPrevented, reason: event.defaultPrevented ? null : "not-handled" };
   }
 
-  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  const listener = (msg, _sender, reply) => {
     if (!msg || typeof msg.type !== "string") return;
     if (msg.type === "marqit-ping") reply({ ok: true });
     else if (msg.type === "marqit-insert") reply(insert(msg));
-  });
+  };
+  window.__marqitDocsListener = listener;
+  chrome.runtime.onMessage.addListener(listener);
 })();
