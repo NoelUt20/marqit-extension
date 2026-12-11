@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0a0a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="marqit">
+  <title>marqit</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <!-- Scan: the camera, with the highlights it sees marked live -->
+  <section id="scan" class="view">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="overlay"></canvas>
+    <img id="still" alt="" hidden>
+    <header class="bar top">
+      <span class="wordmark">marqit</span>
+      <button id="toNotes" class="plain">Notes <span id="noteCount" class="muted"></span></button>
+    </header>
+    <p id="hint" class="hint">Starting the camera…</p>
+    <div id="noCamera" class="nocam" hidden>
+      <p id="noCameraText">The camera isn’t available here.</p>
+      <label class="btn primary">Take a photo<input id="takePhoto" type="file" accept="image/*" capture="environment" hidden></label>
+    </div>
+    <footer class="bar bottom">
+      <label class="plain side">Photos<input id="pickPhotos" type="file" accept="image/*" multiple hidden></label>
+      <button id="shutter" class="shutter" aria-label="Capture page" disabled><span></span></button>
+      <button id="toBook" class="plain side book"><span id="bookName">Add book</span></button>
+    </footer>
+  </section>
+
+  <!-- Result: the passages of the page just read -->
+  <section id="result" class="view sheet" hidden>
+    <header class="bar">
+      <button id="resultBack" class="plain">Scan</button>
+      <span id="resultTitle" class="title">Page</span>
+      <button id="resultDone" class="plain strong">Next page</button>
+    </header>
+    <div class="scroll">
+      <p id="resultSource" class="source serif"></p>
+      <div id="pages"></div>
+      <p id="resultEmpty" class="empty" hidden>No highlighted text found. Hold the phone flat over the page, fill the screen with it, and try again in good light.</p>
+    </div>
+    <footer class="actions">
+      <div class="seg" role="group" aria-label="Insert as">
+        <button data-layout="running">Running text</button>
+        <button data-layout="bullets">Bullet points</button>
+      </div>
+      <div class="row">
+        <button id="copyPage" class="btn primary">Copy page</button>
+        <button id="sharePage" class="btn">Share</button>
+      </div>
+      <p id="toast" class="toast" aria-live="polite"></p>
+    </footer>
+  </section>
+
+  <!-- Notes: everything kept, by book and page -->
+  <section id="notes" class="view sheet" hidden>
+    <header class="bar">
+      <button id="notesBack" class="plain">Scan</button>
+      <span class="title">Notes</span>
+      <button id="notesCopy" class="plain strong">Copy all</button>
+    </header>
+    <div class="scroll">
+      <input id="search" class="search" type="search" placeholder="Search passages">
+      <div id="notesList"></div>
+      <p id="notesEmpty" class="empty" hidden>Nothing yet. Scan a highlighted page and the passages land here.</p>
+    </div>
+    <p id="toast2" class="toast floating" aria-live="polite"></p>
+  </section>
+
+  <!-- Book: what you are reading, for the citation -->
+  <section id="book" class="view sheet" hidden>
+    <header class="bar">
+      <button id="bookBack" class="plain">Done</button>
+      <span class="title">Book</span>
+      <button id="bookNew" class="plain">New</button>
+    </header>
+    <div class="scroll">
+      <form id="bookForm" class="form" autocomplete="off">
+        <label>Title<input name="title" placeholder="Sveriges konstitutionella …"></label>
+        <label>Author(s)<input name="authors" placeholder="Firstname Lastname"></label>
+        <div class="two">
+          <label>Year<input name="year" inputmode="numeric"></label>
+          <label>Edition<input name="edition" inputmode="numeric"></label>
+        </div>
+        <label>Publisher<input name="publisher" placeholder="Studentlitteratur"></label>
+        <label>Citation style
+          <select name="style"><option>OSCOLA</option><option>Bluebook</option><option>APA</option></select>
+        </label>
+        <p class="preview serif" id="bookPreview"></p>
+      </form>
+      <h3 class="list-head">Your books</h3>
+      <ul id="bookList" class="books"></ul>
+      <p class="muted small">Everything stays on this phone. Nothing is uploaded.</p>
+    </div>
+  </section>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,136 @@
+// The live camera: shows what it sees, marks the highlighter colour it finds
+// in yellow on top, and says when the picture is steady and sharp enough.
+// When the page is captured, a few full-size frames are taken and the
+// sharpest one is kept. Nothing leaves the phone.
+
+import { colourOf, flatten, paperSat } from "../extension/src/photo.js";
+
+const TINT = { yellow: [242, 194, 48], green: [70, 200, 110], pink: [240, 90, 150], orange: [245, 150, 60], blue: [80, 160, 240] };
+
+const GRID = 240;          // width of the small copy the live check looks at
+const TICK = 180;          // ms between live checks
+
+export function startCamera({ video, overlay, onState }) {
+  let stream = null;
+  let timer = null;
+  let prev = null;
+  let stopped = false;
+  const small = document.createElement("canvas");
+  const sctx = small.getContext("2d", { willReadFrequently: true });
+  const octx = overlay.getContext("2d");
+
+  async function open() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw Object.assign(new Error("nocam"), { userMessage: "This browser can’t use the camera here." });
+    }
+    // Ask for the biggest picture the camera gives: more pixels per letter
+    // is the single biggest help to accuracy.
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 4032 }, height: { ideal: 3024 } },
+    });
+    const track = stream.getVideoTracks()[0];
+    try {
+      const caps = track.getCapabilities ? track.getCapabilities() : {};
+      const adv = {};
+      if (caps.focusMode && caps.focusMode.includes("continuous")) adv.focusMode = "continuous";
+      if (Object.keys(adv).length) await track.applyConstraints({ advanced: [adv] });
+    } catch { /* not supported: fine */ }
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+    await new Promise((r) => (video.videoWidth ? r() : video.addEventListener("loadedmetadata", r, { once: true })));
+    const w = video.videoWidth, h = video.videoHeight;
+    small.width = GRID; small.height = Math.round((GRID * h) / w);
+    overlay.width = small.width; overlay.height = small.height;
+    timer = setInterval(tick, TICK);
+    return { width: w, height: h };
+  }
+
+  // One live check: where is highlighter colour, is the picture moving, is
+  // there enough light?
+  function tick() {
+    if (stopped || video.readyState < 2) return;
+    const W = small.width, H = small.height;
+    sctx.drawImage(video, 0, 0, W, H);
+    const d = sctx.getImageData(0, 0, W, H).data;
+    const grey = new Uint8Array(W * H);
+    let sum = 0;
+    for (let p = 0, i = 0; p < W * H; p++, i += 4) { grey[p] = Math.max(d[i], d[i + 1], d[i + 2]); sum += grey[p]; }
+    const light = sum / (W * H);
+    // Judge colour the same way the reader does: on a copy with the light
+    // evened out, so warm or dim light doesn't look like highlighter.
+    const even = flatten(sctx.getImageData(0, 0, W, H), W, H);
+    const e = even.data;
+    const minSat = Math.max(0.28, paperSat(even, W, H));
+    const out = octx.createImageData(W, H);
+    const o = out.data;
+    let marked = 0;
+    for (let p = 0, i = 0; p < W * H; p++, i += 4) {
+      const c = colourOf(e[i], e[i + 1], e[i + 2], minSat);
+      if (c) { const t = TINT[c]; o[i] = t[0]; o[i + 1] = t[1]; o[i + 2] = t[2]; o[i + 3] = 140; marked++; }
+    }
+    octx.putImageData(out, 0, 0);
+
+    let motion = 0;
+    if (prev) {
+      let diff = 0;
+      for (let p = 0; p < grey.length; p += 3) diff += Math.abs(grey[p] - prev[p]);
+      motion = diff / (grey.length / 3);
+    }
+    prev = grey;
+    onState({
+      highlights: marked / (W * H) > 0.004,
+      steady: motion < 6,
+      dark: light < 70,
+    });
+  }
+
+  // Sharpness of the middle of a frame: how much the brightness changes from
+  // pixel to pixel (a blurred letter has soft edges).
+  function sharpness(ctx, w, h) {
+    const S = Math.min(500, w >> 1, h >> 1);
+    const d = ctx.getImageData((w - S) >> 1, (h - S) >> 1, S, S).data;
+    let sum = 0, sq = 0, n = 0;
+    for (let y = 1; y < S - 1; y += 2) {
+      for (let x = 1; x < S - 1; x += 2) {
+        const g = (q) => d[q * 4 + 1];
+        const p = y * S + x;
+        const lap = 4 * g(p) - g(p - 1) - g(p + 1) - g(p - S) - g(p + S);
+        sum += lap; sq += lap * lap; n++;
+      }
+    }
+    const m = sum / n;
+    return sq / n - m * m;
+  }
+
+  // Take a few full-size frames a moment apart and keep the sharpest.
+  async function capture(maxSide = 2600) {
+    const w = video.videoWidth, h = video.videoHeight;
+    const scale = Math.min(1, maxSide / Math.max(w, h));
+    const cw = Math.round(w * scale), ch = Math.round(h * scale);
+    let best = null, bestScore = -1;
+    for (let i = 0; i < 4; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 90));
+      const c = document.createElement("canvas");
+      c.width = cw; c.height = ch;
+      const ctx = c.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(video, 0, 0, cw, ch);
+      const s = sharpness(ctx, cw, ch);
+      if (s > bestScore) { best = { canvas: c, ctx, w: cw, h: ch }; bestScore = s; }
+    }
+    return best;
+  }
+
+  function pause(on) {
+    if (on) { clearInterval(timer); timer = null; octx.clearRect(0, 0, overlay.width, overlay.height); }
+    else if (!timer && stream) timer = setInterval(tick, TICK);
+  }
+
+  function stop() {
+    stopped = true;
+    clearInterval(timer);
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+  }
+
+  return { open, capture, pause, stop };
+}

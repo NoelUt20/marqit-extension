@@ -21,7 +21,7 @@ import Tesseract from "../lib/tesseract/tesseract.esm.min.js";
 const { createWorker } = Tesseract;
 import { measureWord, classifyWords, greyOf } from "./style.js";
 import { findHeadings } from "./format.js";
-import { readBands, bandPassages } from "./bands.js";
+import { readBands, bandPassages, pageVocab } from "./bands.js";
 
 const MAX_SIDE = 2600;          // big phone photos are scaled down to this
 const HIGHLIGHT_SHARE = 0.4;    // share of the paper behind a word that must be coloured
@@ -30,8 +30,14 @@ const EDGE = 0.12;              // top/bottom share of the page searched for the
 let workerPromise = null;
 let workerLang = null;
 
+// Inside the extension the reader's files come from the extension; on the
+// phone app (app/) they come from the same web site, next to this file.
+const inExtension = typeof chrome !== "undefined" && !!(chrome.runtime && chrome.runtime.getURL);
+
 function lib(path) {
-  return chrome.runtime.getURL(`lib/tesseract/${path}`);
+  return inExtension
+    ? chrome.runtime.getURL(`lib/tesseract/${path}`)
+    : new URL(`../lib/tesseract/${path}`, import.meta.url).href;
 }
 
 export async function getWorker(lang, onProgress) {
@@ -43,22 +49,39 @@ export async function getWorker(lang, onProgress) {
     corePath: lib("tesseract-core-simd-lstm.wasm.js"),
     langPath: lib("lang"),
     gzip: true,
-    cacheMethod: "none",          // the language files are already inside the extension
+    // In the extension the language files are already inside it; on the
+    // phone the browser keeps them after the first visit.
+    cacheMethod: inExtension ? "none" : "write",
     workerBlobURL: false,         // extensions may only start workers from their own files
     logger: (m) => onProgress && onProgress(m),
   }).catch((e) => { workerPromise = null; throw e; });
   return workerPromise;
 }
 
+// Decode a photo the right way up. Safari can be picky about the options of
+// createImageBitmap, so a plain <img> (which also turns photos upright) is
+// the fallback.
+async function decode(blob) {
+  try { return await createImageBitmap(blob, { imageOrientation: "from-image" }); } catch {}
+  if (typeof Image === "undefined") throw new Error("unreadable");
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return await createImageBitmap(img);
+  } finally { URL.revokeObjectURL(url); }
+}
+
 // Load a File/Blob into a canvas, scaled down if it is very large.
 async function toCanvas(blob) {
   let bitmap;
   try {
-    bitmap = await createImageBitmap(blob, { imageOrientation: "from-image" });
+    bitmap = await decode(blob);
   } catch {
     const err = new Error("unreadable");
     err.userMessage = /heic|heif/i.test(blob.type || blob.name || "")
-      ? "Chrome can’t open HEIC photos. Save it as JPG or PNG and try again."
+      ? "This browser can’t open HEIC photos. Save it as JPG or PNG and try again."
       : "Couldn’t open that file. Try a JPG or PNG photo.";
     throw err;
   }
@@ -485,13 +508,13 @@ export async function readCanvas(ctx, w, h, { lang = "swe+eng", onProgress, band
     const textLeft = lefts.length ? lefts[Math.floor(lefts.length * 0.2)] : 0;
     const textRight = rights.length ? rights[Math.floor(rights.length * 0.8)] : w;
     say("Reading highlighted lines");
-    const lns = await readBands(colour, w, h, { worker, minSat, pitch: isFinite(usual) ? usual : lineH * 1.2 });
+    const lns = await readBands(colour, w, h, { worker, minSat, pitch: isFinite(usual) ? usual : lineH * 1.2, vocab: pageVocab(words) });
     byLine = bandPassages(lns, lns.left ?? textLeft, lns.right ?? textRight);
     const hl = words.filter((x) => x.colour);
     const fullConf = hl.length ? hl.reduce((a, x) => a + (x.conf || 0), 0) / hl.length : 0;
     const lineConf = byLine.length ? byLine.reduce((a, x) => a + x.conf, 0) / byLine.length : 0;
     if (byLine.length && lineConf > fullConf + 3) {
-      passages = byLine.map((x) => ({ text: x.text, html: null, colour: x.colour, uncertain: [], isHeading: 0, heading: null }));
+      passages = byLine.map((x) => ({ text: x.text, html: null, colour: x.colour, uncertain: x.unsure || [], isHeading: 0, heading: null }));
     }
     byLine = { fullConf, lineConf, lines: lns, edges: lns.edges };
   }

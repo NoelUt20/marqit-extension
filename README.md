@@ -37,6 +37,22 @@ The sun/moon button at the top switches between light and dark mode.
 
 Prefer to insert by hand? Click **Pause**, or turn off **Insert into the document automatically** under Settings.
 
+## marqit for the phone (app/)
+
+A web app for the iPhone (or any phone) that reads highlighted passages straight from a book page, no pen needed. It uses the same reading code as the extension (`extension/src`), and runs entirely on the phone.
+
+**Open it:** https://noelut20.github.io/marqit-extension/app/ in Safari, then Share → **Add to Home Screen** so it opens full screen like an app. The first start downloads the Swedish and English reader (about 8 MB) once; after that it works offline.
+
+**Use it:**
+1. Tap the book name at the bottom right (**Add book**) and fill in the book, for the citation.
+2. Hold the phone flat over the page so it fills the screen. Highlights the camera sees are tinted in their colour. When it says *Highlights found*, tap the shutter. It takes a few pictures and keeps the sharpest.
+3. The passages appear with the page number. Tap a passage to fix a word (words the reader was unsure of are underlined with dots). **Copy page** copies them with the citation and *(p. N)*, formatted, ready to paste into Google Docs or Word. **Share** sends them to any app.
+4. **Notes** keeps everything, by book and page, with search.
+
+**Photos** picks one or more photos from the camera roll instead (each is one page). For the sharpest result in small print, a photo from the Camera app beats the live view.
+
+How it reads a page: the light is evened out so warm or dim light doesn't hide a highlight; each highlighted line is traced along its curve and read on its own, twice (as photographed, and with pen lines painted out), keeping the surer reading word by word; words the reader is unsure of are mended only from words read confidently elsewhere on the same page (never invented, and endings are never changed); words split by a hyphen are joined; and the page number is read from the running head.
+
 ## What is real and what is simulated
 
 | Part | Status |

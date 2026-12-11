@@ -293,7 +293,7 @@ function inkPitch(img, w, h) {
   return best || null;
 }
 
-export async function readBands(img, w, h, { worker, minSat, pitch }) {
+export async function readBands(img, w, h, { worker, minSat, pitch, vocab }) {
   pitch = inkPitch(img, w, h) || pitch;
   if (!pitch || !isFinite(pitch)) return [];
   const orig = img;
@@ -380,7 +380,7 @@ export async function readBands(img, w, h, { worker, minSat, pitch }) {
     for (const bd of bands) {
       // Read it as photographed and with pen lines painted out; keep the
       // reading the reader is surer of.
-      let text = "", conf = -1;
+      const readings = [];
       for (const src of [orig, gentle]) {
         const blob = await strip(src, w, h, bd, pitch);
         if (readBands.debug) readBands.debug.push(blob);
@@ -388,17 +388,25 @@ export async function readBands(img, w, h, { worker, minSat, pitch }) {
         // returns nothing next to a heavy pen line), try the other line modes.
         for (const mode of ["7", "13", "6"]) {
           if (mode !== "7") await worker.setParameters({ tessedit_pageseg_mode: mode });
-          const { data } = await worker.recognize(blob);
+          const { data } = await worker.recognize(blob, {}, { text: true, blocks: true });
           if (mode !== "7") await worker.setParameters({ tessedit_pageseg_mode: "7" });
           const t = tidy(data.text || "");
           if (t.replace(/[^\p{L}\p{N}]/gu, "").length < 2) continue;
-          if (data.confidence > conf) { text = t; conf = data.confidence; }
+          readings.push({ conf: data.confidence, words: wordsOf(data) });
           break;
         }
       }
+      if (!readings.length) continue;
+      // Word by word, keep whichever of the two readings is surer of it (a
+      // pen line through one word spoils that word, not the whole line),
+      // then mend words the reader is unsure of from the rest of the page.
+      readings.sort((a, b) => b.conf - a.conf);
+      let words = readings.length > 1 ? mergeReadings(readings[0], readings[1]) : readings[0].words;
+      const text = tidy(words.map((x) => x.text).join(" "));
+      const conf = readings[0].conf;
       if (text.replace(/[^\p{L}\p{N}]/gu, "").length < 2) continue;
       const y = bd.mid.at((bd.x0 + bd.x1) / 2);
-      out.push({ text, colour: bd.colour, share: bd.share, conf, x0: bd.x0, x1: bd.x1,
+      out.push({ text, colour: bd.colour, share: bd.share, conf, words, x0: bd.x0, x1: bd.x1,
         // nothing much printed before it on its line / after it: it starts / ends the line
         starts: inkColumns(img, w, h, bd.mid, left - pitch, bd.x0 - pitch * 0.25, pitch) < pitch * 1.2,
         ends: inkColumns(img, w, h, bd.mid, bd.x1 + pitch * 0.25, right + pitch, pitch) < pitch * 1.2,
@@ -407,6 +415,21 @@ export async function readBands(img, w, h, { worker, minSat, pitch }) {
     }
   } finally {
     await worker.setParameters({ tessedit_pageseg_mode: "3" });
+  }
+  // Mend unsure words from the page's own confident words (the whole-page
+  // reading and the other highlighted lines).
+  const known = new Map(vocab || []);
+  // (not the first and last word of a highlight: those are often cut short)
+  for (const [k, n] of pageVocab(out.flatMap((l) => l.words.slice(1, -1)))) known.set(k, (known.get(k) || 0) + n);
+  for (const k of [...known.keys()]) {
+    // "ömande" next to "dömande" is a cut-off word, not a word
+    for (const j of known.keys()) if (j.length === k.length + 1 && j.endsWith(k)) { known.delete(k); break; }
+  }
+  for (const l of out) {
+    const words = mendWords(l.words, known);
+    l.text = tidy(words.map((x) => x.text).join(" "));
+    l.unsure = words.filter((x) => x.conf < 60 && !x.mended).map((x) => tidy(x.text)).filter((t) => t.length > 1);
+    delete l.words;
   }
   out.sort((a, b) => (Math.abs(a.mid - b.mid) < a.h * 0.6 ? a.x0 - b.x0 : a.mid - b.mid));
   out.left = left + pitch; out.right = right - pitch; // where the lines of print start and end
@@ -443,11 +466,121 @@ export function bandPassages(lines, textLeft, textRight) {
       if (/[A-Za-zÅÄÖåäöÉé]-$/.test(cur.text) && /^[a-zåäöé]/.test(ln.text)) cur.text = cur.text.slice(0, -1) + ln.text;
       else cur.text += " " + ln.text;
       cur.confs.push(ln.conf);
+      cur.unsure.push(...(ln.unsure || []));
     } else {
-      cur = { text: ln.text, colour: ln.colour, confs: [ln.conf] };
+      cur = { text: ln.text, colour: ln.colour, confs: [ln.conf], unsure: [...(ln.unsure || [])] };
       passages.push(cur);
     }
     prev = ln;
   }
-  return passages.map((p) => ({ text: p.text, colour: p.colour, conf: p.confs.reduce((a, b) => a + b, 0) / p.confs.length }));
+  return passages.map((p) => ({ text: p.text, colour: p.colour, unsure: p.unsure, conf: p.confs.reduce((a, b) => a + b, 0) / p.confs.length }));
+}
+
+// ---------- word by word ----------
+
+// The words of a reading with how sure the reader is of each.
+function wordsOf(data) {
+  const out = [];
+  for (const b of data.blocks || []) for (const p of b.paragraphs || []) for (const l of p.lines || []) {
+    for (const wd of l.words || []) { const t = (wd.text || "").trim(); if (t) out.push({ text: t, conf: wd.confidence }); }
+  }
+  if (!out.length) for (const t of (data.text || "").split(/\s+/)) if (t) out.push({ text: t, conf: data.confidence });
+  return out;
+}
+
+const core = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+// Two readings of the same line, lined up on the words they agree on. Where
+// they differ, the same number of words on each side are compared one by
+// one; otherwise the stretch the reader was surer of wins.
+export function mergeReadings(a, b) {
+  const A = a.words, B = b.words, n = A.length, m = B.length;
+  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
+    L[i][j] = core(A[i].text) && core(A[i].text) === core(B[j].text) ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  }
+  const out = [];
+  const mean = (xs) => (xs.length ? xs.reduce((s, x) => s + x.conf, 0) / xs.length : -1);
+  let ga = [], gb = [];
+  const flush = () => {
+    if (ga.length === gb.length) ga.forEach((x, k) => out.push(x.conf >= gb[k].conf ? x : gb[k]));
+    else out.push(...(mean(ga) >= mean(gb) ? ga : gb));
+    ga = []; gb = [];
+  };
+  let i = 0, j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && core(A[i].text) && core(A[i].text) === core(B[j].text)) {
+      flush();
+      out.push(A[i].conf >= B[j].conf ? A[i] : { ...B[j], conf: Math.max(A[i].conf, B[j].conf) });
+      i++; j++;
+    } else if (j >= m || (i < n && L[i + 1][j] >= L[i][j + 1])) ga.push(A[i++]);
+    else gb.push(B[j++]);
+  }
+  flush();
+  return out;
+}
+
+// o for ö, a for å or ä: the reader's commonest slip on Swedish print, so it
+// counts half.
+const BASE = { "å": "a", "ä": "a", "ö": "o", "é": "e", "ü": "u" };
+const swap = (x, y) => (x === y ? 0 : (BASE[x] || x) === (BASE[y] || y) ? 0.5 : 1);
+
+function distance(a, b) {
+  const m = b.length;
+  let prev = Array.from({ length: m + 1 }, (_, k) => k), cur = new Array(m + 1);
+  for (let i = 1; i <= a.length; i++) {
+    cur[0] = i;
+    for (let k = 1; k <= m; k++) cur[k] = Math.min(prev[k] + 1, cur[k - 1] + 1, prev[k - 1] + swap(a[i - 1], b[k - 1]));
+    [prev, cur] = [cur, prev];
+  }
+  return prev[m];
+}
+
+// The page's own words, read with confidence elsewhere on it: a word the
+// reader is unsure of that is one or two letters away from one of them (and
+// from no other) is taken to be that word. Endings are never changed, since
+// "makten" and "makter" are both real words; and a word is never made up.
+export function pageVocab(words) {
+  const v = new Map();
+  for (const wd of words) {
+    if ((wd.conf ?? 0) < 85) continue;
+    const t = wd.text.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "");
+    if (t.length < 5 || /[^\p{L}]/u.test(t)) continue;
+    const k = t.toLowerCase();
+    v.set(k, (v.get(k) || 0) + 1);
+  }
+  return v;
+}
+
+export function mendWords(words, vocab) {
+  return words.map((wd, idx) => {
+    const m = /^([^\p{L}]*)(\p{L}[\p{L}\p{N}]*\p{L})([^\p{L}]*)$/u.exec(wd.text);
+    if (!m) return wd;
+    const word = m[2], low = word.toLowerCase();
+    if (low.length < 4 || vocab.has(low)) return wd;
+    // The first word of a highlight often loses its first letter (the
+    // colour starts just after it): "ömande" for "dömande".
+    if (idx === 0) {
+      const whole = [...vocab.keys()].filter((k) => k.length === low.length + 1 && k.endsWith(low));
+      if (whole.length === 1) return { text: m[1] + whole[0] + m[3], conf: wd.conf, mended: true };
+    }
+    // The first word of a highlight is the one most often damaged (by the
+    // edge of the colour), so it is checked even when the reader is sure.
+    if ((wd.conf >= 80 && (idx !== 0 || low.length < 6)) || low.length < 5) return wd;
+    const limit = low.length >= 8 ? 2 : low.length >= 6 ? 1.5 : 1;
+    let best = null, bd = Infinity, tie = false;
+    for (const k of vocab.keys()) {
+      if (Math.abs(k.length - low.length) > limit) continue;
+      const d = distance(low, k);
+      if (d < bd) { best = k; bd = d; tie = false; } else if (d === bd && k !== best) tie = true;
+    }
+    if (!best || bd > limit || tie) return wd;
+    // only a difference in the last two letters: an ending, leave it
+    let p = 0;
+    while (p < low.length && p < best.length && low[p] === best[p]) p++;
+    if (p >= Math.min(low.length, best.length) - 2) return wd;
+    const fixed = word[0] === word[0].toUpperCase() && word[0] !== word[0].toLowerCase()
+      ? best[0].toUpperCase() + best.slice(1) : best;
+    return { text: m[1] + fixed + m[3], conf: wd.conf, mended: true };
+  });
 }
