@@ -574,7 +574,11 @@ $("theme").addEventListener("click", async () => {
   await refresh();
 });
 document.querySelectorAll("[data-layout]").forEach((b) =>
-  b.addEventListener("click", async () => { await store.saveSettings({ layout: b.dataset.layout }); await refresh(); })
+  b.addEventListener("click", async () => {
+    await store.saveSettings({ layout: b.dataset.layout });
+    await refresh();
+    setInsertState(b.dataset.layout === "bullets" ? "Next passages go in as bullet points" : "Next passages go in as running text");
+  })
 );
 
 el.insert.addEventListener("click", () => state.captures[0] && enqueueInsert(state.captures[0]));

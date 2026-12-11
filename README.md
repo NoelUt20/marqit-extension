@@ -21,7 +21,7 @@ The panel has three tabs: **Capture**, **Sources** and **Settings**. The first t
 
 1. **Source.** On Capture, click **Add** (or **Change**) next to Source and fill in what you're reading: a book, a case or anything else. Pick the citation style and type the page you're on.
 2. **Capture.** Highlight with the pen, or click **Add photo or PDF** (or drop one on the panel). Passages show under their page, newest first, with a highlighter mark in the colour you used. Click the newest one to fix a word.
-3. **Insert.** Open a Google Doc and click where your notes should go. The line at the bottom says which document marqit is writing into.
+3. **Insert.** Open a Google Doc and click where your notes should go. Choose **Bullet points** or **Running text** at the bottom of Capture. The line under it says which document marqit is writing into.
 
 **Sources** lists everything you're reading, with how many passages and which pages. Click one to switch to it. The search box finds sources and passages. **New source** adds one.
 

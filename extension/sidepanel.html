@@ -70,6 +70,19 @@
   <section id="passages" class="passages" aria-live="polite"></section>
 
   <footer class="live">
+    <div class="layout-row">
+      <span class="muted">Insert as</span>
+      <span class="seg layout" role="group" aria-label="Insert as">
+        <button type="button" data-layout="bullets" aria-pressed="false">
+          <svg width="14" height="12" viewBox="0 0 14 12" aria-hidden="true"><circle cx="1.5" cy="2" r="1.5" fill="currentColor"/><circle cx="1.5" cy="6" r="1.5" fill="currentColor"/><circle cx="1.5" cy="10" r="1.5" fill="currentColor"/><path d="M5 2h9M5 6h9M5 10h9" stroke="currentColor" stroke-width="1.4"/></svg>
+          Bullet points
+        </button>
+        <button type="button" data-layout="running" aria-pressed="true">
+          <svg width="14" height="12" viewBox="0 0 14 12" aria-hidden="true"><path d="M0 2h14M0 6h14M0 10h9" stroke="currentColor" stroke-width="1.4"/></svg>
+          Running text
+        </button>
+      </span>
+    </div>
     <div class="live-line"><span id="liveDot" class="dot"></span><span id="liveText"></span></div>
     <div class="live-actions">
       <span id="liveSub" class="muted small"></span>
