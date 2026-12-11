@@ -17,20 +17,25 @@ Works in Chrome 116 or newer, and in other Chromium browsers with side panels (E
 
 ## Use it
 
-1. Open a Google Doc and click where your notes should go.
-2. Open the MarqIt side panel.
-3. Each source (a case, a book, anything) gets its own **tab** at the top, like browser tabs. Click **+** to add one and fill in what you're reading. Click a tab to switch back to it, or × to close it.
-4. In the grey box, click **Edit** next to **Citation** to change the source, and pick **Bluebook**, **OSCOLA** or **APA** under it. Type the page you're on in the **Page** box.
-5. Highlight with the pen. The passage appears under the citation in italics and goes straight into the doc, as a bullet point or running text depending on the switch.
-6. Moving on to a new page or section? Click **New page** in the box. A new grey box starts under the old one.
+The panel has three tabs: **Capture**, **Sources** and **Settings**. The first time, a short introduction explains the three steps.
+
+1. **Source.** On Capture, click **Add** (or **Change**) next to Source and fill in what you're reading: a book, a case or anything else. Pick the citation style and type the page you're on.
+2. **Capture.** Highlight with the pen, or click **Add photo or PDF** (or drop one on the panel). Passages show under their page, newest first, with a highlighter mark in the colour you used. Click the newest one to fix a word.
+3. **Insert.** Open a Google Doc and click where your notes should go. Choose **Bullet points** or **Running text**, and **Auto format** or **No auto format**, at the bottom of Capture. The line under them says which document marqit is writing into.
+
+**Auto format** gives the notes structure without changing a word. Headings come from the page itself: a short bold or bigger line (or a short italic line on its own) is a heading. A highlighted heading goes in as a heading; a passage under a heading gets that heading above it, once. Numbered points, `1) … 2) …` or `a) … b) …`, go in as a list, and long passages go in as paragraphs. **No auto format** puts every passage in exactly as highlighted.
+
+**Sources** lists everything you're reading, with how many passages and which pages. Click one to switch to it. The search box finds sources and passages. **New source** adds one.
+
+**Pause** at the bottom stops inserting. Passages then wait in the panel, and **Insert** puts the newest one in. **Undo last** takes the last insert back out. **Insert again** under any passage puts it in once more.
+
+Passages go in continuously, even when another tab is in front (the PDF you're reading, say): marqit writes into the Google Doc you were last in. With no doc open, passages wait and go in by themselves as soon as you open one (as long as the panel stays open).
 
 The full citation goes into the doc once, above the first passage from that source. Every passage after it just gets the page, like `(p. 157)`.
 
-**Undo** takes the last insert back out. Click an older passage to insert it again. Click the newest one to fix a typo.
-
 The sun/moon button at the top switches between light and dark mode.
 
-Prefer to insert by hand? Turn off **Insert into the document automatically** under Edit, and an **Insert** button appears instead.
+Prefer to insert by hand? Click **Pause**, or turn off **Insert into the document automatically** under Settings.
 
 ## What is real and what is simulated
 
@@ -45,12 +50,30 @@ Prefer to insert by hand? Turn off **Insert into the document automatically** un
 | Other sites (Notion, email) | Copy only: each passage is put on the clipboard, then you paste. |
 | "Demo pen" and its 82% battery | Simulated, with sample passages from *Marbury v. Madison*. The pinpoint pages in the demo are placeholders. |
 | The pen itself | Not built yet. Text comes in by hand or through the pen bridge. |
+| Reading highlights from a photo or PDF | Real. Tested on a Supreme Court judgment PDF with Word highlights and on simulated phone photos. Not yet tested on real phone photos of book pages. |
+| Bold, light and italic from the picture | Real. On clean pages 99–100% of words right in tests; on blurry simulated phone photos 88–99%, with light (thin) type the weakest. No plain words were wrongly styled in the tests. |
+| Joining several pen pictures of one line | Real, tested on simulated pen frames only (see below). |
+| Auto format | Real, rules only, on your computer. Uses the page's own headings; no wording is made up. |
 | Recognising which book a passage is from | Not built. You set the source yourself. |
+
+## Photos and PDFs of highlighted pages
+
+No pen yet? Drop a **photo** or a **PDF** of a highlighted page onto the panel (or click **choose one**, or paste a screenshot with Cmd/Ctrl+V). MarqIt finds the highlighted text, reads it, takes the page number from the page, and adds each highlight as its own passage. With automatic insert on, they go straight into your doc.
+
+- **Everything is read from the picture of the page**, the way the pen will see it: photos, scanned PDFs and ordinary PDFs alike. English and Swedish. A few seconds per highlighted page (pages without highlights are skipped). For PDFs you can switch to the text built into the file under Settings (exact words, faster).
+- **Bold, thin (light) and italic** are worked out from how the letters look, not from the file: thickness of the strokes and slant of the letters, compared with the rest of the page. They are kept when the passage goes into Google Docs.
+- Different highlighter colours (yellow, green, pink, orange, blue) are noticed and shown as a small dot next to the passage.
+- A highlight stops at a new paragraph or heading, so a highlighted heading becomes its own passage.
+- Everything happens on your computer. The photo or PDF is never uploaded.
+- **Phone photos of books** are evened out first (warm, dim or uneven light no longer hides a highlight or tints the page) and turned level. Then each highlighted line is followed along its own curve, straightened and read on its own, the way the pen reads, so curved pages, pen underlines and margin notes don't scramble the text. Lines that run on are joined into one passage (hyphenated words too), and the page number is read from the running head. Tested on a real phone photo of a Swedish textbook page with green and pink highlights: all 6 highlighted passages found in the right order with page 63; about 9 in 10 words exactly right. Words with a pen line drawn through them are the weak spot.
+- **Several pictures of one line** (drop or choose them together) are treated as a pen stroke: close-up, overlapping, tilted pictures are straightened, joined where the letters match, and read as one line. Only the highlighted part is kept. In a stress test with 120 simulated strokes (40 lines from a judgment and a law book, each easy/medium/hard: tilt, keystone, shake, blur, uneven light, the nib's shadow) 2.9% of letters were wrong overall: 0.5% easy, 1.3% medium, 6.9% hard. Pictures that don't overlap become separate passages; full-page photos are read one by one as before.
+- Chrome can't open HEIC photos (the iPhone default). Save as JPG first, or AirDrop to a Mac, which usually converts.
 
 ## Getting text in
 
-- **Demo:** **Try a demo** when the panel is empty, or Edit → **Demo**.
-- **By hand:** Edit → **Add text by hand**, paste a passage, **Add**.
+- **Photo or PDF:** drop it on the panel. See above.
+- **Example:** **Try an example first** in the introduction, or Settings → **Add an example passage**.
+- **By hand:** Settings → **Add text by hand**, paste a passage, **Add**.
 - **Pen bridge:** for the DIY prototype or any script on your computer. See below.
 
 ### Pen bridge
@@ -61,7 +84,7 @@ Prefer to insert by hand? Turn off **Insert into the document automatically** un
 python3 bridge/marqit_bridge.py
 ```
 
-Then in the side panel: Edit → **Listen for the pen**. The status line changes to "Pen connected".
+Then in the side panel: Settings → **Listen for the pen**. The top line changes to "Pen connected".
 
 Type a line in the bridge's terminal and press Enter to send it, or send text from another program:
 
@@ -123,3 +146,8 @@ git tag v0.3.0 && git push origin v0.3.0
 ```
 
 The Release workflow builds the zip and attaches it to a GitHub Release.
+
+## Third-party code
+
+- [Tesseract.js](https://github.com/naptha/tesseract.js) 6.0.1 and its English and Swedish language data (Apache 2.0), in `extension/lib/tesseract`.
+- [PDF.js](https://github.com/mozilla/pdf.js) 4.10.38 (Apache 2.0), in `extension/lib/pdfjs`.

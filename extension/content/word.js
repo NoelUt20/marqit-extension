@@ -10,8 +10,12 @@
 // The supported route is an Office add-in (Office.js). See docs/word-online.md.
 
 (() => {
-  if (window.__marqitWordReady) return;
-  window.__marqitWordReady = true;
+  // After MarqIt is updated, reloaded or restarted, the copy of this script
+  // already in the page is cut off from the extension and stops answering.
+  // The panel then adds a fresh copy. It must take over rather than stop
+  // because an older copy ran here before, so the old listener is dropped.
+  const previous = window.__marqitWordListener;
+  if (previous) { try { chrome.runtime.onMessage.removeListener(previous); } catch { /* old copy is dead */ } }
 
   function editable(node) {
     while (node && node.nodeType === 1) {
@@ -39,11 +43,13 @@
     return { ok: event.defaultPrevented, reason: event.defaultPrevented ? null : "not-handled", app: "word" };
   }
 
-  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  const listener = (msg, _sender, reply) => {
     if (!msg || typeof msg.type !== "string") return;
     if (msg.type === "marqit-insert") {
       const res = insert(msg);
       if (res) reply(res);
     }
-  });
+  };
+  window.__marqitWordListener = listener;
+  chrome.runtime.onMessage.addListener(listener);
 })();
