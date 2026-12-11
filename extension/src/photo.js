@@ -20,6 +20,7 @@ import Tesseract from "../lib/tesseract/tesseract.esm.min.js";
 
 const { createWorker } = Tesseract;
 import { measureWord, classifyWords, greyOf } from "./style.js";
+import { findHeadings } from "./format.js";
 
 const MAX_SIDE = 2600;          // big phone photos are scaled down to this
 const HIGHLIGHT_SHARE = 0.4;    // share of the paper behind a word that must be coloured
@@ -32,7 +33,7 @@ function lib(path) {
   return chrome.runtime.getURL(`lib/tesseract/${path}`);
 }
 
-async function getWorker(lang, onProgress) {
+export async function getWorker(lang, onProgress) {
   if (workerPromise && workerLang === lang) return workerPromise;
   if (workerPromise) { (await workerPromise).terminate(); }
   workerLang = lang;
@@ -173,16 +174,20 @@ export function groupPassages(words) {
   // word left out on purpose) does not break the passage. A new paragraph or
   // heading, or another colour, does.
   const passages = [];
+  const headings = findHeadings(words, joinWords);
   let cur = null;
   let gap = 0;
+  let lastHeading = null; // the page's latest heading so far, highlighted or not
   for (let i = 0; i < words.length; i++) {
     const wd = words[i];
+    const h = headings.get(wd.para);
+    if (h && (!lastHeading || lastHeading.para !== wd.para)) lastHeading = { para: wd.para, ...h };
     if (wd.colour) {
       if (cur && cur.colour === wd.colour && gap <= 1 && cur.words[cur.words.length - 1].para === wd.para) {
         if (gap === 1) cur.words.push(words[i - 1]);
         cur.words.push(wd);
       } else {
-        cur = { colour: wd.colour, words: [wd] };
+        cur = { colour: wd.colour, words: [wd], heading: lastHeading };
         passages.push(cur);
       }
       gap = 0;
@@ -196,6 +201,9 @@ export function groupPassages(words) {
       html: styledHtml(p.words),
       colour: p.colour,
       uncertain: p.words.filter((x) => x.conf != null && x.conf < 60).map((x) => x.text),
+      // For Auto format: this passage is a heading, or sits under one.
+      isHeading: p.heading && p.heading.para === p.words[0].para ? p.heading.level : 0,
+      heading: p.heading && p.heading.para !== p.words[0].para ? { text: p.heading.text, level: p.heading.level } : null,
     }))
     .filter((p) => p.text.replace(/[^\p{L}\p{N}]/gu, "").length >= 2);
 }

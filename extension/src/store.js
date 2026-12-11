@@ -16,6 +16,7 @@ const DEFAULTS = {
     style: "Bluebook",
     theme: "dark",
     layout: "running",
+    autoFormat: true,
     autoInsert: true,
     bridgeOn: false,
     bridgeUrl: "http://127.0.0.1:8765",
@@ -96,6 +97,18 @@ export async function markCited(id, cited) {
   await saveSources(mapSource(sources, id, (s) => ({ ...s, cited })));
 }
 
+// Auto format: the heading last put in for each source, so it goes in once.
+// Kept apart from the sources so it can't race with page changes.
+export async function lastHeading(id) {
+  const { lastHeadings = {} } = await chrome.storage.local.get("lastHeadings");
+  return lastHeadings[id] || null;
+}
+export async function setLastHeading(id, text) {
+  const { lastHeadings = {} } = await chrome.storage.local.get("lastHeadings");
+  lastHeadings[id] = text || null;
+  await chrome.storage.local.set({ lastHeadings });
+}
+
 // "New page": a new grey box under the others.
 export async function addSection(sourceId) {
   const { sources } = await load();
@@ -109,7 +122,7 @@ export async function setSectionPage(sourceId, sectionId, page) {
   })));
 }
 
-export async function addCapture({ text, page, source, colour, uncertain, html }) {
+export async function addCapture({ text, page, source, colour, uncertain, html, isHeading, heading }) {
   let data = await load();
   let target = active(data);
   // Text from the bridge (or the demo) may say which source it is from.
@@ -140,6 +153,8 @@ export async function addCapture({ text, page, source, colour, uncertain, html }
   if (colour) capture.colour = colour;
   if (uncertain && uncertain.length) capture.uncertain = uncertain;
   if (html) capture.html = html;
+  if (isHeading) capture.isHeading = isHeading;
+  if (heading && heading.text) capture.heading = heading;
   data = await load();
   await chrome.storage.local.set({ captures: [capture, ...data.captures].slice(0, MAX_CAPTURES) });
   return capture;
@@ -151,7 +166,7 @@ export async function updateCapture(id, patch) {
 }
 
 export async function clearAll() {
-  await chrome.storage.local.set({ captures: [], sources: [], activeId: null });
+  await chrome.storage.local.set({ captures: [], sources: [], activeId: null, lastHeadings: {} });
 }
 
 export async function setBridgeCursor(n) {

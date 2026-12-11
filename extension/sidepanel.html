@@ -83,6 +83,13 @@
         </button>
       </span>
     </div>
+    <div class="layout-row format-row">
+      <span class="muted">Format</span>
+      <span class="seg layout" role="group" aria-label="Format">
+        <button type="button" data-format="auto" aria-pressed="true" title="Headings from the page go in as headings, numbered points as lists. Words are never changed.">Auto format</button>
+        <button type="button" data-format="off" aria-pressed="false" title="Passages go in exactly as highlighted.">No auto format</button>
+      </span>
+    </div>
     <div class="live-line"><span id="liveDot" class="dot"></span><span id="liveText"></span></div>
     <div class="live-actions">
       <span id="liveSub" class="muted small"></span>
@@ -115,6 +122,14 @@
         <button type="button" data-layout="bullets" aria-pressed="false">Bullet points</button>
       </span>
     </div>
+    <div class="field-row">
+      <span class="muted">Format</span>
+      <span class="seg" role="group" aria-label="Format">
+        <button type="button" data-format="auto" aria-pressed="true">Auto format</button>
+        <button type="button" data-format="off" aria-pressed="false">No auto format</button>
+      </span>
+    </div>
+    <p class="muted small">Auto format puts the page’s own headings in as headings, once, above the passages under them, and numbered points – 1) 2) 3) – in as a list. Long passages go in as paragraphs. It never changes or adds words.</p>
   </section>
 
   <section class="block">
@@ -193,7 +208,7 @@
 </div>
 
 <div id="dropHint" class="drop-hint" hidden>Drop to read the highlights</div>
-<input type="file" id="photoInput" accept="image/*,.heic,.heif,application/pdf,.pdf" hidden>
+<input type="file" id="photoInput" multiple accept="image/*,.heic,.heif,application/pdf,.pdf" hidden>
 <script type="module" src="sidepanel.js"></script>
 </body>
 </html>

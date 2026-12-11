@@ -213,4 +213,7 @@ textarea { width: 100%; resize: vertical; min-height: 64px; padding: 8px 10px; b
 /* Bullet points / running text, always visible on Capture */
 .layout-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 10px; margin-bottom: 6px; border-bottom: 1px solid var(--rule); }
 .seg.layout { flex: 1; max-width: 260px; }
+.format-row { margin-top: -6px; padding-top: 0; }
+.layout-row > .muted { min-width: 52px; }
+.passage.heading .q { font-weight: 700; }
 .seg.layout button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 34px; line-height: normal; }

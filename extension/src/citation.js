@@ -1,3 +1,4 @@
+import { formatPassage } from "./format.js";
 // Citation formatting for Bluebook, OSCOLA and APA.
 // These are simplified rules for the most common cases (a reported case or a
 // book). Always check a citation against the style guide before you hand it in.
@@ -109,7 +110,7 @@ export function hasSource(source) {
 // A page number, if there is one, follows the passage: (p. 157).
 // quoteHtml, if given, is the passage with <b>, <i> and light text already
 // marked up (and escaped).
-export function buildInsert({ quote, quoteHtml, page, citation, layout }) {
+export function buildInsert({ quote, quoteHtml, page, citation, layout, auto, isHeading, headingBefore }) {
   const q = String(quote || "").trim();
   const ref = page ? ` (p. ${String(page).trim()})` : "";
   const cite = citation && citation.text ? citation : null;
@@ -118,6 +119,10 @@ export function buildInsert({ quote, quoteHtml, page, citation, layout }) {
   if (cite) {
     text += cite.text + "\n";
     html += `<p>${cite.html}</p>`;
+  }
+  if (auto) {
+    const f = formatPassage({ quote: q, quoteHtml, ref: isHeading ? "" : ref, layout, isHeading, headingBefore });
+    return { text: text + f.text, html: html + f.html };
   }
   if (layout === "bullets") {
     text += `• ${q}${ref}`;

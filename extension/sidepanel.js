@@ -3,6 +3,7 @@ import * as store from "./src/store.js";
 import { demoCapture, receiveCapture, startBridge, stopBridge, bridgeStatus } from "./src/pen.js";
 import { readPhoto } from "./src/photo.js";
 import { readPdf } from "./src/pdf.js";
+import { readStroke } from "./src/stroke.js";
 
 // The panel has three views (Capture, Sources, Settings), an introduction the
 // first time, and a sheet for a source's details.
@@ -154,7 +155,7 @@ function renderPassages(src, mine) {
     head.append(make("span", null, `${items.length} passage${items.length === 1 ? "" : "s"}`));
     const list = make("ol", "plist");
     for (const cap of items) {
-      const li = make("li", "passage" + (cap === newest ? "" : " old"));
+      const li = make("li", "passage" + (cap === newest ? "" : " old") + (cap.isHeading && state.settings.autoFormat !== false ? " heading" : ""));
       if (cap.colour) li.dataset.colour = cap.colour;
       const q = make("p", "q");
       const mark = make("span", "mark");
@@ -281,6 +282,8 @@ function render() {
   if (view === "capture") renderCapture();
   if (view === "sources") renderSources();
   document.querySelectorAll("[data-layout]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.layout === state.settings.layout)));
+  const autoFmt = state.settings.autoFormat !== false;
+  document.querySelectorAll("[data-format]").forEach((b) => b.setAttribute("aria-pressed", String((b.dataset.format === "auto") === autoFmt)));
 }
 
 function setInsertState(text) {
@@ -425,7 +428,16 @@ async function insertCapture(capture) {
   // The full citation goes in once, before the first passage from a source.
   const citeNow = !!(src && !src.cited && hasSource(src.fields));
   const citation = citeNow ? formatCitation(src.fields, data.settings.style) : null;
-  const payload = buildInsert({ quote: capture.text, quoteHtml: capture.html, page: capture.page, citation, layout: data.settings.layout });
+  // Auto format: a heading from the page goes in once, above the first
+  // passage under it (a new source starts afresh).
+  const auto = data.settings.autoFormat !== false;
+  const prevHeading = citeNow || !src ? null : await store.lastHeading(src.id);
+  const headingBefore = auto && !capture.isHeading && capture.heading && capture.heading.text !== prevHeading ? capture.heading : null;
+  const payload = buildInsert({
+    quote: capture.text, quoteHtml: capture.html, page: capture.page, citation, layout: data.settings.layout,
+    auto, isHeading: auto && capture.isHeading, headingBefore,
+  });
+  const headingNow = auto ? (capture.isHeading ? capture.text : headingBefore ? headingBefore.text : null) : null;
 
   const copied = await copyToClipboard(payload);
   const doc = await activeDoc();
@@ -443,6 +455,7 @@ async function insertCapture(capture) {
   const waits = !ok && data.settings.autoInsert && (!doc || !doc.tab.active);
   if (waits && !pending.some((c) => c.id === capture.id)) pending.push(capture);
   if (citeNow && (ok || (copied && !waits))) await store.markCited(src.id, true);
+  if (src && headingNow && (ok || (copied && !waits))) await store.setLastHeading(src.id, headingNow);
   lastInsert = { captureId: capture.id, sourceId: capture.sourceId, citedNow: citeNow, ok };
   status.set(capture.id, ok ? "inserted" : waits ? "waiting" : copied ? "copied" : "failed");
   await refresh();
@@ -581,6 +594,15 @@ document.querySelectorAll("[data-layout]").forEach((b) =>
   })
 );
 
+document.querySelectorAll("[data-format]").forEach((b) =>
+  b.addEventListener("click", async () => {
+    const on = b.dataset.format === "auto";
+    await store.saveSettings({ autoFormat: on });
+    await refresh();
+    setInsertState(on ? "Headings and lists from the page are kept" : "Passages go in exactly as highlighted");
+  })
+);
+
 el.insert.addEventListener("click", () => state.captures[0] && enqueueInsert(state.captures[0]));
 el.undo.addEventListener("click", undo);
 el.pause.addEventListener("click", async () => {
@@ -707,7 +729,7 @@ async function handlePhoto(file) {
         if (used && sec.page && sec.page !== pg.page) await store.addSection(src.id);
       }
       for (const p of pg.passages) {
-        await receiveCapture(p.text, { page: pg.page || undefined, colour: p.colour, uncertain: p.uncertain, html: p.html });
+        await receiveCapture(p.text, { page: pg.page || undefined, colour: p.colour, uncertain: p.uncertain, html: p.html, isHeading: p.isHeading, heading: p.heading });
         total += 1;
       }
     }
@@ -725,10 +747,47 @@ async function handlePhoto(file) {
   }
 }
 
+// Several close-up pictures of one highlighted line, as the pen takes them
+// while it moves: they are joined back into the line and read once.
+async function handleBurst(files) {
+  if (photoBusy) return;
+  const sorted = [...files].sort((a, b) => (a.name || "").localeCompare(b.name || "", undefined, { numeric: true }));
+  setPhotoState(`Joining ${sorted.length} pictures…`, true);
+  try {
+    const { strokes } = await readStroke(sorted, {
+      lang: state.settings.ocrLang || "swe+eng",
+      onProgress: ({ stage }) => { if (stage === "Starting the reader") setPhotoState("Getting ready…", true); },
+    });
+    if (!strokes.length) {
+      // Not a pen burst (e.g. photos of whole pages): read them one by one.
+      setPhotoState("", false);
+      for (const f of sorted) await handlePhoto(f);
+      return;
+    }
+    for (const st of strokes) await receiveCapture(st.text, { colour: st.colour });
+    const n = strokes.length;
+    setPhotoState(`${n} passage${n === 1 ? "" : "s"} from ${sorted.length} pictures.`, false);
+    showView("capture");
+    await refresh();
+  } catch (e) {
+    console.error(e);
+    setPhotoState("Couldn’t join those pictures.", false);
+  }
+}
+
+function handleFiles(list) {
+  const files = [...(list || [])].filter((x) => isImage(x) || isPdf(x));
+  if (!files.length) return false;
+  const images = files.filter(isImage);
+  if (images.length > 1) handleBurst(images);
+  else handlePhoto(files[0]);
+  return true;
+}
+
 $("photoInput").addEventListener("change", (e) => {
-  const f = e.target.files && e.target.files[0];
+  const files = e.target.files;
+  handleFiles(files);
   e.target.value = "";
-  handlePhoto(f);
 });
 
 // Drop a photo anywhere on the panel.
@@ -741,12 +800,11 @@ document.addEventListener("dragleave", (e) => {
   if (e.relatedTarget == null) $("dropHint").hidden = true;
 });
 document.addEventListener("drop", (e) => {
-
-  const f = [...(e.dataTransfer ? e.dataTransfer.files : [])].find((x) => isImage(x) || isPdf(x));
   $("dropHint").hidden = true;
-  if (!f) return;
+  const files = [...(e.dataTransfer ? e.dataTransfer.files : [])];
+  if (!files.some((x) => isImage(x) || isPdf(x))) return;
   e.preventDefault();
-  handlePhoto(f);
+  handleFiles(files);
 });
 
 // Paste a screenshot or copied photo with Cmd/Ctrl+V.
@@ -763,6 +821,7 @@ document.addEventListener("paste", (e) => {
 window.marqit = {
   receive: async (text, opts) => { await receiveCapture(text, opts); await refresh(); },
   photo: handlePhoto,
+  burst: handleBurst,
 };
 
 (async function init() {

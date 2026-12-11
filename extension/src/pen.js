@@ -52,9 +52,9 @@ let demoIndex = 0;
 
 // page and source are optional: without them the page box and the current
 // source are used.
-export async function receiveCapture(text, { page, source, colour, uncertain, html } = {}) {
+export async function receiveCapture(text, { page, source, colour, uncertain, html, isHeading, heading } = {}) {
   if (!text || !String(text).trim()) return null;
-  return addCapture({ text, page, source, colour, uncertain, html });
+  return addCapture({ text, page, source, colour, uncertain, html, isHeading, heading });
 }
 
 export async function demoCapture() {

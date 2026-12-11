@@ -21,7 +21,9 @@ The panel has three tabs: **Capture**, **Sources** and **Settings**. The first t
 
 1. **Source.** On Capture, click **Add** (or **Change**) next to Source and fill in what you're reading: a book, a case or anything else. Pick the citation style and type the page you're on.
 2. **Capture.** Highlight with the pen, or click **Add photo or PDF** (or drop one on the panel). Passages show under their page, newest first, with a highlighter mark in the colour you used. Click the newest one to fix a word.
-3. **Insert.** Open a Google Doc and click where your notes should go. Choose **Bullet points** or **Running text** at the bottom of Capture. The line under it says which document marqit is writing into.
+3. **Insert.** Open a Google Doc and click where your notes should go. Choose **Bullet points** or **Running text**, and **Auto format** or **No auto format**, at the bottom of Capture. The line under them says which document marqit is writing into.
+
+**Auto format** gives the notes structure without changing a word. Headings come from the page itself: a short bold or bigger line (or a short italic line on its own) is a heading. A highlighted heading goes in as a heading; a passage under a heading gets that heading above it, once. Numbered points, `1) … 2) …` or `a) … b) …`, go in as a list, and long passages go in as paragraphs. **No auto format** puts every passage in exactly as highlighted.
 
 **Sources** lists everything you're reading, with how many passages and which pages. Click one to switch to it. The search box finds sources and passages. **New source** adds one.
 
@@ -50,6 +52,8 @@ Prefer to insert by hand? Click **Pause**, or turn off **Insert into the documen
 | The pen itself | Not built yet. Text comes in by hand or through the pen bridge. |
 | Reading highlights from a photo or PDF | Real. Tested on a Supreme Court judgment PDF with Word highlights and on simulated phone photos. Not yet tested on real phone photos of book pages. |
 | Bold, light and italic from the picture | Real. On clean pages 99–100% of words right in tests; on blurry simulated phone photos 88–99%, with light (thin) type the weakest. No plain words were wrongly styled in the tests. |
+| Joining several pen pictures of one line | Real, tested on simulated pen frames only (see below). |
+| Auto format | Real, rules only, on your computer. Uses the page's own headings; no wording is made up. |
 | Recognising which book a passage is from | Not built. You set the source yourself. |
 
 ## Photos and PDFs of highlighted pages
@@ -61,6 +65,7 @@ No pen yet? Drop a **photo** or a **PDF** of a highlighted page onto the panel (
 - Different highlighter colours (yellow, green, pink, orange, blue) are noticed and shown as a small dot next to the passage.
 - A highlight stops at a new paragraph or heading, so a highlighted heading becomes its own passage.
 - Everything happens on your computer. The photo or PDF is never uploaded.
+- **Several pictures of one line** (drop or choose them together) are treated as a pen stroke: close-up, overlapping, tilted pictures are straightened, joined where the letters match, and read as one line. Only the highlighted part is kept. In a stress test with 120 simulated strokes (40 lines from a judgment and a law book, each easy/medium/hard: tilt, keystone, shake, blur, uneven light, the nib's shadow) 2.9% of letters were wrong overall: 0.5% easy, 1.3% medium, 6.9% hard. Pictures that don't overlap become separate passages; full-page photos are read one by one as before.
 - Chrome can't open HEIC photos (the iPhone default). Save as JPG first, or AirDrop to a Mac, which usually converts.
 
 ## Getting text in
