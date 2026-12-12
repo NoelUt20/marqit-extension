@@ -123,11 +123,12 @@ export function buildDoc(caps, citeFor, layout, imageUrl = null) {
     for (const b of outline(list)) {
       if (b.kind === "pages") {
         text.push(b.text);
-        html.push(`<p><span style="color:#888888;font-size:9pt">${esc(b.text)}</span></p>`);
+        html.push(`<p style="margin:0 0 2pt;color:#707070;font-size:8pt;font-family:Arial">${esc(b.text)}</p>`);
       } else if (b.kind === "heading") {
         const tag = `h${Math.min(3, b.level)}`;
         text.push(b.text);
-        html.push(`<${tag}>${esc(b.text)}</${tag}>`);
+        const [size, above] = { h1: [16, 18], h2: [13, 12], h3: [11, 12] }[tag];
+        html.push(`<${tag} style="font-family:Arial;font-size:${size}pt;font-weight:bold;color:#000;margin:${above}pt 0 4pt;line-height:1.15">${esc(b.text)}</${tag}>`);
       } else if (b.kind === "image") {
         const src = imageUrl && imageUrl(b.caps[0]);
         if (src) { text.push("[Picture]"); html.push(`<p><img src="${src}" style="max-width:100%"></p>`); }
@@ -139,7 +140,9 @@ export function buildDoc(caps, citeFor, layout, imageUrl = null) {
       }
     }
   }
-  return { text: text.join("\n"), html: html.join("").replace(/<\/ul><ul>/g, "") };
+  // Noel's layout: Arial 10 pt at 1.5 lines, navy list markers
+  const body = html.join("").replace(/<\/ul><ul>/g, "").replace(/<li>/g, '<li style="color:#101E52"><span style="color:#000">').replace(/<\/li>/g, "</span></li>");
+  return { text: text.join("\n"), html: `<div style="font-family:Arial;font-size:10pt;line-height:1.5;color:#000">${body}</div>` };
 }
 
 // The same notes as paragraphs for the Google Docs API (see gdocs.js):

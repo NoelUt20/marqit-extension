@@ -97,6 +97,11 @@ export async function docTitle(id) {
 }
 
 // paras: [{ text, style: "NORMAL_TEXT" | "HEADING_2" | "HEADING_3", bullet, bold: [[from, to]], italic: [[from, to]], image: uri }]
+const CM = 28.3465;   // points in a centimetre
+const pt = (n) => ({ magnitude: Math.round(n * 100) / 100, unit: "PT" });
+const rgb = (hex) => { const n = parseInt(hex.slice(1), 16); return { color: { rgbColor: { red: (n >> 16) / 255, green: ((n >> 8) & 255) / 255, blue: (n & 255) / 255 } } }; };
+const HEAD = { 1: { size: 16, above: 18 }, 2: { size: 13, above: 12 }, 3: { size: 11, above: 12 } };
+
 export async function append(id, paras) {
   if (!paras.length) return;
   const doc = await api(`${id}?fields=body(content(endIndex))`);
@@ -107,15 +112,37 @@ export async function append(id, paras) {
   let at = end + 1;
   for (const p of paras) {
     const range = { startIndex: at, endIndex: at + p.text.length + 1 };
+    const plain = { startIndex: at, endIndex: at + p.text.length };
+    const level = /^HEADING_(\d)$/.exec(p.style || "");
+    const h = level ? HEAD[level[1]] || HEAD[3] : null;
     requests.push({ updateParagraphStyle: { range, paragraphStyle: { namedStyleType: p.style || "NORMAL_TEXT" }, fields: "namedStyleType" } });
     requests.push(p.bullet
       ? { createParagraphBullets: { range, bulletPreset: "BULLET_DISC_CIRCLE_SQUARE" } }
       : { deleteParagraphBullets: { range } });
-    const plain = { startIndex: at, endIndex: at + p.text.length };
-    if (p.text.length) requests.push({ updateTextStyle: { range: plain, textStyle: { bold: false, italic: false }, fields: "bold,italic,fontSize,foregroundColor" } });
+    // Noel's layout: Arial 10 pt at 1.5 lines; headings bold black, 16/13/11 pt,
+    // kept with what follows; the page line grey 8 pt; bullets indented 0.75 cm
+    // with a navy marker.
+    const para = h
+      ? { lineSpacing: 115, spaceAbove: pt(h.above), spaceBelow: pt(4), keepWithNext: true, indentStart: pt(0), indentFirstLine: pt(0) }
+      : p.small
+        ? { lineSpacing: 115, spaceAbove: pt(0), spaceBelow: pt(2), keepWithNext: true, indentStart: pt(0), indentFirstLine: pt(0) }
+        : p.bullet
+          ? { lineSpacing: 150, spaceAbove: pt(0), spaceBelow: pt(0), indentStart: pt(CM * 0.75), indentFirstLine: pt(CM * 0.2) }
+          : { lineSpacing: 150, spaceAbove: pt(3), spaceBelow: pt(0), indentStart: pt(0), indentFirstLine: pt(0) };
+    requests.push({ updateParagraphStyle: { range, paragraphStyle: para, fields: Object.keys(para).join(",") } });
+    const text = {
+      weightedFontFamily: { fontFamily: "Arial" },
+      fontSize: pt(h ? h.size : p.small ? 8 : 10),
+      foregroundColor: rgb(p.small ? "#707070" : "#000000"),
+      bold: !!h, italic: false,
+    };
+    // the whole paragraph, its end included: a list marker takes its look from there
+    // (not the doc's very last newline, which Docs keeps to itself)
+    const last = p === paras[paras.length - 1];
+    const tr = last ? plain : range;
+    if (tr.endIndex > tr.startIndex) requests.push({ updateTextStyle: { range: tr, textStyle: text, fields: "weightedFontFamily,fontSize,foregroundColor,bold,italic" } });
+    if (p.bullet && !last) requests.push({ updateTextStyle: { range: { startIndex: at + p.text.length, endIndex: at + p.text.length + 1 }, textStyle: { foregroundColor: rgb("#101E52") }, fields: "foregroundColor" } });
     for (const [a, b] of p.bold || []) requests.push({ updateTextStyle: { range: { startIndex: at + a, endIndex: at + b }, textStyle: { bold: true }, fields: "bold" } });
-    // the pages under a heading: small and grey, as in Noel's own notes
-    if (p.small && p.text.length) requests.push({ updateTextStyle: { range: plain, textStyle: { fontSize: { magnitude: 9, unit: "PT" }, foregroundColor: { color: { rgbColor: { red: 0.53, green: 0.53, blue: 0.53 } } } }, fields: "fontSize,foregroundColor" } });
     for (const [a, b] of p.italic || []) requests.push({ updateTextStyle: { range: { startIndex: at + a, endIndex: at + b }, textStyle: { italic: true }, fields: "italic" } });
     if (p.image) images.push({ at, uri: p.image });
     at += p.text.length + 1;
