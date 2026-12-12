@@ -221,8 +221,7 @@ function readFiles(files) {
 // the row shown above the shutter. Move to the next line and it is added
 // too. "New row" puts the row in the notes and starts a fresh one.
 
-// Line mode is still being tuned: off unless switched on by hand.
-let mode = localStorage.getItem("marqit-mode") === "line" && localStorage.getItem("marqit-lab") ? "line" : "page";
+let mode = localStorage.getItem("marqit-mode") === "line" ? "line" : "page";
 let row = "", rowColour = null, lineBusy = false;
 
 function setMode(m) {

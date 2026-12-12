@@ -49,6 +49,10 @@ A web app for the iPhone (or any phone) that reads highlighted passages straight
 3. Tap that line to see the session as notes: the book's own headings, short highlights gathered as *Key terms*, longer passages as paragraphs or bullets, each with *(p. N)*. Tap any text to fix a word (words the reader was unsure of are underlined with dots). **Copy notes** copies it all with the citation, formatted, ready to paste into Google Docs or Word. **Share** sends it to any app.
 4. **Notes** keeps everything, by book and page, with search.
 
+**Auto** (top right, on by default) captures by itself when the page is steady and shows highlights; turn the page and it catches the next one. **Light** turns on the torch where the phone allows it. Pinch to zoom on small print. Words the reader was unsure of are underlined with dots: tap one to see it as photographed, enlarged, and pick or type the right word.
+
+**Line** switches to line mode, which works like the pen: a bar across the camera; line it up with a line of print and it reads that line (only the highlighted part, if part of it is highlighted) and adds it to the row shown above the shutter. Move to the next line and it is added too. **New row** puts the row in the notes and starts a fresh one.
+
 **Photos** picks one or more photos from the camera roll instead (each is one page). For the sharpest result in small print, a photo from the Camera app beats the live view.
 
 How it reads a page: the light is evened out so warm or dim light doesn't hide a highlight; each highlighted line is traced along its curve and read on its own, twice (as photographed, and with pen lines painted out), keeping the surer reading word by word; words the reader is unsure of are mended only from words read confidently elsewhere on the same page (never invented, and endings are never changed); words split by a hyphen are joined; and the page number is read from the running head.

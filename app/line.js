@@ -30,40 +30,9 @@ export async function readLine(video, r, lang = "swe+eng") {
   ctx.drawImage(video, r.x, r.y, r.w, r.h, 0, 0, c.width, c.height);
   const full = flatten(ctx.getImageData(0, 0, c.width, c.height), c.width, c.height);
 
-  // More than one line in the bar: keep the one nearest its middle. Rows
-  // with the most ink are the middles of lines of print.
-  const FW = c.width, FH = c.height, fd = full.data;
-  const prof = new Float32Array(FH);
-  for (let y = 0; y < FH; y++) {
-    let n = 0;
-    for (let x = 0; x < FW; x += 2) { const i = (y * FW + x) * 4; if (Math.max(fd[i], fd[i + 1], fd[i + 2]) < 140) n++; }
-    prof[y] = n;
-  }
-  const sm = new Float32Array(FH);
-  const k = Math.max(1, Math.round(FH / 30));
-  for (let y = 0; y < FH; y++) { let a = 0, n = 0; for (let j = Math.max(0, y - k); j <= Math.min(FH - 1, y + k); j++) { a += prof[j]; n++; } sm[y] = a / n; }
-  let top = 0, bottom = FH - 1;
-  const peak = Math.max(...sm);
-  if (peak > 0) {
-    // the peak nearest the middle
-    let best = -1, bd = Infinity;
-    for (let y = 1; y < FH - 1; y++) {
-      if (sm[y] >= sm[y - 1] && sm[y] >= sm[y + 1] && sm[y] > peak * 0.35 && Math.abs(y - FH / 2) < bd) { bd = Math.abs(y - FH / 2); best = y; }
-    }
-    if (best >= 0) {
-      // out to the gaps between lines: where the ink is thinnest, or nearly gone
-      const low = sm[best] * 0.12;
-      top = best; while (top > 0 && sm[top] > low && !(sm[top] < sm[best] * 0.6 && sm[top] <= sm[top - 1])) top--;
-      bottom = best; while (bottom < FH - 1 && sm[bottom] > low && !(sm[bottom] < sm[best] * 0.6 && sm[bottom] <= sm[bottom + 1])) bottom++;
-      const pad = Math.round((bottom - top) * 0.15);
-      top = Math.max(0, top - pad); bottom = Math.min(FH - 1, bottom + pad);
-    }
-  }
-  const H = bottom - top + 1, W = FW;
-  const even = new ImageData(W, H);
-  even.data.set(fd.subarray(top * FW * 4, (bottom + 1) * FW * 4));
+  const W = c.width, H = c.height;
+  const even = full;
   const minSat = paperSat(even, W, H);
-  ctx.putImageData(even, 0, 0);
 
   // Highlighted columns: if a good share of the line is highlighter, keep
   // only that stretch (with a little margin).
@@ -89,7 +58,8 @@ export async function readLine(video, r, lang = "swe+eng") {
 
   // Grey from the brightest channel (highlighter turns as light as paper),
   // evened out, scaled to a comfortable letter size.
-  const scale = Math.min(3, Math.max(0.5, (LINE_H * 2.2) / H));
+  // assume up to about three lines in the bar
+  const scale = Math.min(3, Math.max(0.4, (LINE_H * 3) / H));
   const out = document.createElement("canvas");
   out.width = Math.round((b - a + 1) * scale); out.height = Math.round(H * scale);
   const tmp = new ImageData(W, H);
@@ -100,20 +70,26 @@ export async function readLine(video, r, lang = "swe+eng") {
   ctx.putImageData(tmp, 0, 0);
   out.getContext("2d").drawImage(c, a, 0, b - a + 1, H, 0, 0, out.width, out.height);
   const blob = await new Promise((res) => out.toBlob(res, "image/png"));
-  if (globalThis.MQDEBUG) globalThis.MQLINE = out.toDataURL();
 
   const worker = await getWorker(lang);
-  await worker.setParameters({ tessedit_pageseg_mode: "7" });
+  // Read the bar as a small block and keep the line nearest its middle
+  // (the bar may catch part of the lines above and below).
+  await worker.setParameters({ tessedit_pageseg_mode: "6" });
   try {
-    const { data } = await worker.recognize(blob);
-    const text = (data.text || "")
+    const { data } = await worker.recognize(blob, {}, { text: true, blocks: true });
+    const lines = [];
+    for (const bl of data.blocks || []) for (const pa of bl.paragraphs || []) for (const ln of pa.lines || []) lines.push(ln);
+    const mid = out.height / 2;
+    lines.sort((p, q) => Math.abs((p.bbox.y0 + p.bbox.y1) / 2 - mid) - Math.abs((q.bbox.y0 + q.bbox.y1) / 2 - mid));
+    const ln = lines[0];
+    const text = (ln ? ln.text : data.text || "")
       .replace(/\s+/g, " ")
       .replace(/[|]/g, "")
       .replace(/\$/g, "§")
       .replace(/^[^\p{L}\p{N}(§]+/u, "")
       .replace(/\s+([,.;:!?)\]»”’])/g, "$1")
       .trim();
-    return { text, conf: data.confidence, colour };
+    return { text, conf: ln ? ln.confidence : data.confidence, colour };
   } finally {
     await worker.setParameters({ tessedit_pageseg_mode: "3" });
   }
