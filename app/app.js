@@ -12,6 +12,7 @@ import { readPhoto, readCanvas } from "../extension/src/photo.js";
 import { formatCitation, hasSource } from "../extension/src/citation.js";
 import { blocks, buildDoc } from "./notes.js";
 import { startCamera } from "./camera.js";
+import { barInFrame, readLine, appendLine } from "./line.js";
 
 const $ = (id) => document.getElementById(id);
 const KEY = "marqit-app";
@@ -75,12 +76,14 @@ function renderScanBar() {
 }
 
 function renderQueue() {
-  const done = session.filter((p) => p.state === "done").length;
+  const done = session.filter((p) => p.state === "done" && p.kind !== "lines").length;
+  const rows = session.filter((p) => p.kind === "lines").reduce((n, p) => n + p.ids.length, 0);
   const waiting = session.filter((p) => p.state === "reading" || p.state === "waiting").length;
   const el = $("queue");
   el.hidden = !session.length;
   const parts = [];
   if (done) parts.push(`${done} page${done === 1 ? "" : "s"} read`);
+  if (rows) parts.push(`${rows} row${rows === 1 ? "" : "s"}`);
   if (waiting) parts.push(`reading ${waiting}…`);
   el.textContent = parts.join(" · ") || "";
 }
@@ -95,6 +98,7 @@ let readySince = 0;
 function onLiveState(s) {
   lastState = s;
   if (current !== "scan") { readySince = 0; return; }
+  if (mode === "line") return onLineState(s);
   const ready = s.highlights && s.steady && !s.dark;
   $("shutter").classList.toggle("ready", ready);
   if (s.motion > 14 || !s.highlights) armed = true;
@@ -149,6 +153,10 @@ function enqueue(run) {
   pump();
 }
 
+// The reader does one thing at a time: page reads and line reads take turns.
+let chain = Promise.resolve();
+function serial(fn) { const p = chain.then(fn, fn); chain = p.catch(() => {}); return p; }
+
 async function pump() {
   if (reading || !queue.length) return;
   const job = queue.shift();
@@ -157,9 +165,9 @@ async function pump() {
   renderQueue();
   if (current === "result") renderSession();
   try {
-    const r = await job.run(({ stage, progress: p }) => {
+    const r = await serial(() => job.run(({ stage, progress: p }) => {
       job.entry.progress = stage === "Reading" && p != null ? Math.round(p * 100) : job.entry.progress;
-    });
+    }));
     keepPage(job.entry, r);
     job.entry.state = "done";
   } catch (e) {
@@ -193,6 +201,7 @@ function keepPage(entry, r) {
 
 async function captureFromCamera() {
   if (!camera) return;
+  if (mode === "line") return captureLine();
   armed = false;
   $("shutter").disabled = true;
   const shot = await camera.capture();
@@ -204,6 +213,85 @@ async function captureFromCamera() {
 
 function readFiles(files) {
   for (const f of [...files]) enqueue((onProgress) => readPhoto(f, { onProgress }));
+}
+
+// ---------- line mode ----------
+//
+// Line up the bar with a line: when it is steady it is read and added to
+// the row shown above the shutter. Move to the next line and it is added
+// too. "New row" puts the row in the notes and starts a fresh one.
+
+// Line mode is still being tuned: off unless switched on by hand.
+let mode = localStorage.getItem("marqit-mode") === "line" && localStorage.getItem("marqit-lab") ? "line" : "page";
+let row = "", rowColour = null, lineBusy = false;
+
+function setMode(m) {
+  mode = m;
+  localStorage.setItem("marqit-mode", m);
+  const line = m === "line";
+  $("lineBtn").setAttribute("aria-pressed", String(line));
+  $("lineBar").hidden = !line;
+  $("lineRow").hidden = !line || !row;
+  $("newRow").hidden = !line;
+  $("photosBtn").hidden = line;
+  armed = true; readySince = 0;
+  setHint(line ? "Line up the bar with a line of text" : "Point at a highlighted page");
+}
+
+function onLineState(s) {
+  if (s.motion > 8) armed = true;
+  const ready = s.steady && !s.dark && !lineBusy;
+  $("shutter").classList.toggle("ready", ready);
+  if (s.dark) setHint("More light would help");
+  else if (!s.steady) setHint("Hold still");
+  else if (!armed) setHint("Move to the next line, or tap New row");
+  else setHint(auto ? "Hold still…" : "Tap to read the line");
+  if (!auto || !ready || !armed) { readySince = 0; return; }
+  if (!readySince) { readySince = Date.now(); return; }
+  if (Date.now() - readySince > 500) { readySince = 0; captureLine(); }
+}
+
+async function captureLine() {
+  if (!camera || lineBusy) return;
+  armed = false; lineBusy = true;
+  const video = $("video");
+  try {
+    const r = barInFrame(video, $("lineBar"));
+    const res = await serial(() => readLine(video, r));
+    if (res.text.replace(/[^\p{L}\p{N}]/gu, "").length >= 2) {
+      row = appendLine(row, res.text);
+      rowColour = rowColour || res.colour;
+      $("lineText").textContent = row;
+      $("lineRow").hidden = false;
+      $("lineBar").classList.add("hit");
+      setTimeout(() => $("lineBar").classList.remove("hit"), 450);
+    } else {
+      setHint("Couldn’t read that line. Hold the bar over it again.");
+      armed = true;
+    }
+  } finally { lineBusy = false; }
+}
+
+function commitRow() {
+  if (!row) return;
+  const last = [...session].reverse().find((p) => p.state === "done");
+  let entry = session[session.length - 1];
+  if (!entry || entry.kind !== "lines") {
+    entry = { id: uid(), kind: "lines", state: "done", page: last ? last.page : "", ids: [], book: db.activeBook };
+    session.push(entry);
+  }
+  const c = {
+    id: uid(), bookId: entry.book, page: entry.page, at: Date.now(), order: entry.ids.length,
+    text: row, html: null, colour: rowColour || "yellow", uncertain: [], isHeading: 0, heading: null,
+  };
+  db.captures.push(c);
+  entry.ids.push(c.id);
+  save();
+  row = ""; rowColour = null;
+  $("lineText").textContent = "";
+  $("lineRow").hidden = true;
+  armed = true;
+  renderQueue(); renderScanBar();
 }
 
 // ---------- session ----------
@@ -485,6 +573,8 @@ function onBookInput() {
 // ---------- wiring ----------
 
 $("shutter").addEventListener("click", captureFromCamera);
+$("lineBtn").addEventListener("click", () => { if (mode === "line") commitRow(); setMode(mode === "line" ? "page" : "line"); });
+$("newRow").addEventListener("click", commitRow);
 $("autoBtn").setAttribute("aria-pressed", String(auto));
 $("autoBtn").addEventListener("click", () => {
   auto = !auto;
@@ -561,11 +651,20 @@ $("sharePage").addEventListener("click", async () => {
 document.querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => { db.layout = b.dataset.layout; save(); renderLayout(); }));
 document.addEventListener("visibilitychange", () => { if (camera) camera.pause(document.hidden || current !== "scan"); });
 
+const hadController = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
 if ("serviceWorker" in navigator && location.protocol === "https:") {
-  navigator.serviceWorker.register("sw.js").catch(() => {});
+  navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((r) => r.update()).catch(() => {});
+  // A new version took over: reload once so it is the one on screen.
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (reloaded || !hadController) return;
+    reloaded = true;
+    location.reload();
+  });
 }
 
 renderScanBar();
+setMode(mode);
 initCamera();
 
 // For tests: read a picture by URL without the camera.

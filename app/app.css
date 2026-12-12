@@ -201,3 +201,19 @@ label.side { display: inline-block; padding: 6px 0; cursor: pointer; }
   height: 46px; padding: 0 12px; border: 1px solid var(--field); border-radius: 4px; background: none;
   font-family: "Times New Roman", Times, serif; font-size: 19px; color: var(--text);
 }
+
+/* ---------- line mode ---------- */
+.linebar {
+  position: absolute; z-index: 2; left: 4%; right: 4%; top: 46%; height: 7vh;
+  border: 2px solid #f5f5f5cc; border-radius: 4px; box-shadow: 0 0 0 100vmax #0000004d; pointer-events: none;
+}
+.linebar.hit { border-color: #f2c230; background: #f2c23033; transition: background .3s; }
+.linerow {
+  position: absolute; z-index: 3; left: 0; right: 0; bottom: calc(var(--safe-bottom) + 150px);
+  padding: 0 18px; pointer-events: none;
+}
+.linerow p {
+  margin: 0; padding: 10px 12px; background: #0a0a0acc; color: #f5f5f5; border-radius: 4px;
+  font-size: 18px; line-height: 1.35; max-height: 7.5em; overflow: hidden; display: flex; flex-direction: column-reverse;
+}
+.version { font-size: 11px; font-weight: 400; color: #8c8c8c; letter-spacing: 0; vertical-align: super; }

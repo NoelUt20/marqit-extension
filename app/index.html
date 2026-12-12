@@ -21,8 +21,9 @@
     <canvas id="overlay"></canvas>
     <img id="still" alt="" hidden>
     <header class="bar top">
-      <span class="wordmark">marqit</span>
+      <span class="wordmark">marqit <small id="version" class="version">0.4</small></span>
       <span class="tools">
+        <button id="lineBtn" class="plain chip" aria-pressed="false" hidden>Line</button>
         <button id="autoBtn" class="plain chip" aria-pressed="true">Auto</button>
         <button id="torchBtn" class="plain chip" aria-pressed="false" hidden>Light</button>
         <button id="toNotes" class="plain">Notes <span id="noteCount" class="muted"></span></button>
@@ -30,13 +31,16 @@
     </header>
     <p id="hint" class="hint">Starting the camera…</p>
     <p id="zoomLabel" class="zoomlabel" hidden></p>
+    <div id="lineBar" class="linebar" hidden></div>
+    <div id="lineRow" class="linerow" hidden><p id="lineText" class="serif"></p></div>
     <div id="noCamera" class="nocam" hidden>
       <p id="noCameraText">The camera isn’t available here.</p>
       <label class="btn primary">Take a photo<input id="takePhoto" type="file" accept="image/*" capture="environment" hidden></label>
     </div>
     <button id="queue" class="queue" hidden></button>
     <footer class="bar bottom">
-      <label class="plain side">Photos<input id="pickPhotos" type="file" accept="image/*" multiple hidden></label>
+      <label id="photosBtn" class="plain side">Photos<input id="pickPhotos" type="file" accept="image/*" multiple hidden></label>
+      <button id="newRow" class="plain side" hidden>New row</button>
       <button id="shutter" class="shutter" aria-label="Capture page" disabled><span></span></button>
       <button id="toBook" class="plain side book"><span id="bookName">Add book</span></button>
     </footer>
