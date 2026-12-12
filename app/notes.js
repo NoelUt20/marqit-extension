@@ -4,12 +4,12 @@
 //   Citation of the book (once)
 //   Heading from the page                 ← the book's own heading, when there is one
 //   p. 63                                 ← the page, once
-//   Key terms: term; term; term           ← short highlights (a few words) on one line
-//   • A longer passage …                  ← or a paragraph, see "Insert as"
+//   • A passage …                         ← each highlight in place, short ones too;
+//                                           bullets or paragraphs, see "Insert as"
 //
 // Passages keep the book's order (page, then top to bottom). Nothing is
-// reworded: the only words added are the book's own headings, "Key terms"
-// and the page reference.
+// reworded: the only words added are the book's own headings and the page
+// reference.
 
 import { buildInsert } from "../extension/src/citation.js";
 
@@ -48,13 +48,9 @@ export function blocks(caps) {
       heading = c.heading.text;
       out.push({ kind: "heading", level: c.heading.level, text: c.heading.text, caps: [], page: c.page });
     }
-    const last = out[out.length - 1];
-    if (isTerm(c)) {
-      if (last && last.kind === "terms" && last.page === c.page) last.caps.push(c);
-      else out.push({ kind: "terms", page: c.page, caps: [c] });
-    } else {
-      out.push({ kind: "passage", page: c.page, caps: [c] });
-    }
+    // Every highlight stays where it is on the page, short ones too
+    // (Noel doesn't want short highlights gathered into "Key terms").
+    out.push({ kind: "passage", page: c.page, caps: [c] });
   }
   return out;
 }

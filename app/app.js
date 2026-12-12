@@ -116,6 +116,33 @@ function renderQueue() {
 let auto = localStorage.getItem("marqit-auto") !== "off";
 let armed = true;
 let moved = 0;   // movement since the last capture
+let shotBands = []; // where the highlights were in the last picture taken
+
+// Is the camera now on other highlights than in the last picture? Moving
+// from page 50 to the facing page 51 hardly changes the blurred picture,
+// but the highlighted lines are in other places (or there are others).
+function otherView(bands) {
+  if (!bands || !bands.length || !shotBands.length) return false;
+  const overlap = (a, b) => {
+    const w = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), h = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+    if (w <= 0 || h <= -1) return 0;
+    return w / Math.max(a.x1 - a.x0, b.x1 - b.x0);
+  };
+  // The hand drifts: try lining the two up by each pair of long lines first.
+  const wide = (l) => [...l].sort((a, b) => (b.x1 - b.x0) - (a.x1 - a.x0)).slice(0, 4);
+  const shifts = [{ dx: 0, dy: 0 }];
+  for (const b of wide(bands)) for (const o of wide(shotBands)) shifts.push({ dx: o.x0 - b.x0, dy: o.y0 - b.y0 });
+  for (const { dx, dy } of shifts) {
+    const moved = bands.map((b) => ({ x0: b.x0 + dx, x1: b.x1 + dx, y0: b.y0 + dy - 2, y1: b.y1 + dy + 2 }));
+    const near = moved.filter((b) => shotBands.some((o) => overlap(b, o) > 0.5)).length;
+    const was = shotBands.filter((o) => moved.some((b) => overlap(b, o) > 0.5)).length;
+    const same = dx === 0 && dy === 0
+      ? near / bands.length >= 0.5 || was / shotBands.length >= 0.5
+      : near >= 2 && near / bands.length >= 0.5 && was / shotBands.length >= 0.5;
+    if (same) return false;   // the same highlights
+  }
+  return true;
+}
 let readySince = 0;
 
 function onLiveState(s) {
@@ -128,12 +155,12 @@ function onLiveState(s) {
   // Re-armed once the picture has changed enough since the last capture
   // (the page turned), counting all small movements together.
   moved += s.motion;
-  if (moved > 60 || !s.highlights) armed = true;
+  if (moved > 60 || !s.highlights || (!armed && s.steady && otherView(s.bands))) armed = true;
   const lines = s.bands ? s.bands.length : 0;
   const found = `${lines} highlighted line${lines === 1 ? "" : "s"}`;
   if (s.dark) setHint("Too dark. Tap the flash, or more light");
-  else if (!s.highlights) setHint(armed ? "Point at a highlighted page" : "Captured. Turn the page");
-  else if (!armed) setHint("Captured. Turn the page");
+  else if (!s.highlights) setHint(armed ? "Point at a highlighted page" : "Captured. Go to the next page");
+  else if (!armed) setHint("Captured. Go to the next page");
   else if (!s.steady) setHint(`${found} · hold still`);
   else setHint(auto ? `${found} · capturing` : `${found} · tap to capture`, true);
   if (!auto || !ready || !armed) { readySince = 0; setProgress(0); return; }
@@ -266,6 +293,7 @@ async function captureFromCamera() {
   moved = 0;
   if (mode === "line") return captureLine();
   armed = false;
+  shotBands = lastState && lastState.bands ? lastState.bands.slice() : [];
   $("shutter").disabled = true;
   const shot = await camera.capture();
   $("shutter").disabled = false;
