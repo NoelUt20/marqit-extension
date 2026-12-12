@@ -29,8 +29,11 @@ const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(
 function load() {
   try {
     const d = JSON.parse(localStorage.getItem(KEY) || "{}");
-    return { books: [], activeBook: null, captures: [], layout: "running", ...d };
-  } catch { return { books: [], activeBook: null, captures: [], layout: "running" }; }
+    const db = { books: [], activeBook: null, captures: [], layout: "bullets", ...d };
+    // 0.9.2: notes are an outline, bullets by default (Noel's choice)
+    if (!db.outline) { db.layout = "bullets"; db.outline = 1; }
+    return db;
+  } catch { return { books: [], activeBook: null, captures: [], layout: "bullets", outline: 1 }; }
 }
 let db = load();
 const save = () => localStorage.setItem(KEY, JSON.stringify(db));
@@ -267,6 +270,7 @@ function keepPage(entry, r) {
       id: uid(), bookId: entry.book, page: entry.page, at, order,
       text: p.text, html: p.html || null, colour: p.colour || "yellow",
       uncertain: p.uncertain || [], isHeading: p.isHeading || 0, heading: p.heading || null,
+      chapter: r.chapter || null,
     };
     db.captures.push(c);
     entry.ids.push(c.id);
@@ -298,7 +302,7 @@ async function captureFromCamera() {
   const shot = await camera.capture();
   $("shutter").disabled = false;
   captured(shot.canvas.toDataURL("image/jpeg", 0.5));
-  setHint("Captured. Turn the page.");
+  setHint("Captured. Go to the next page");
   const pic = new Promise((res) => shot.canvas.toBlob(res, "image/jpeg", 0.92));
   enqueue(readWith(
     async (onProgress) => (await paddle()).readCanvasNew(shot.ctx, shot.w, shot.h, { onProgress }),
@@ -495,20 +499,6 @@ function renderBlocks(box, caps, toast, after) {
       h.className = `nh l${b.level}`;
       h.textContent = b.text;
       box.appendChild(h);
-    } else if (b.kind === "terms") {
-      ol = null;
-      const p = document.createElement("p");
-      p.className = "terms";
-      p.innerHTML = "<b>Key terms</b>";
-      b.caps.forEach((c, i) => {
-        if (i) { const s = document.createElement("span"); s.className = "sep"; s.textContent = " · "; p.appendChild(s); }
-        const t = document.createElement("span");
-        t.className = "term"; t.contentEditable = "true"; t.lang = "sv";
-        t.innerHTML = passageHtml(c);
-        editable(t, c, after);
-        p.appendChild(t);
-      });
-      box.appendChild(p);
     } else {
       if (!ol) { ol = document.createElement("ol"); ol.className = "passages"; box.appendChild(ol); }
       ol.appendChild(passageItem(b.caps[0], toast, after));

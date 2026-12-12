@@ -79,8 +79,10 @@ export async function append(id, paras) {
       ? { createParagraphBullets: { range, bulletPreset: "BULLET_DISC_CIRCLE_SQUARE" } }
       : { deleteParagraphBullets: { range } });
     const plain = { startIndex: at, endIndex: at + p.text.length };
-    if (p.text.length) requests.push({ updateTextStyle: { range: plain, textStyle: { bold: false, italic: false }, fields: "bold,italic" } });
+    if (p.text.length) requests.push({ updateTextStyle: { range: plain, textStyle: { bold: false, italic: false }, fields: "bold,italic,fontSize,foregroundColor" } });
     for (const [a, b] of p.bold || []) requests.push({ updateTextStyle: { range: { startIndex: at + a, endIndex: at + b }, textStyle: { bold: true }, fields: "bold" } });
+    // the pages under a heading: small and grey, as in Noel's own notes
+    if (p.small && p.text.length) requests.push({ updateTextStyle: { range: plain, textStyle: { fontSize: { magnitude: 9, unit: "PT" }, foregroundColor: { color: { rgbColor: { red: 0.53, green: 0.53, blue: 0.53 } } } }, fields: "fontSize,foregroundColor" } });
     for (const [a, b] of p.italic || []) requests.push({ updateTextStyle: { range: { startIndex: at + a, endIndex: at + b }, textStyle: { italic: true }, fields: "italic" } });
     at += p.text.length + 1;
   }

@@ -152,6 +152,7 @@ label.side { display: inline-block; padding: 6px 0; cursor: pointer; }
 .pagehead { display: flex; justify-content: space-between; align-items: baseline; margin: 22px 0 0; font-size: 13px; color: var(--muted); }
 .pagehead .state { font-size: 13px; }
 .nh { font-family: "Times New Roman", Times, serif; font-weight: 700; font-size: 19px; margin: 18px 0 2px; }
+.nh.l1 { font-size: 22px; margin-top: 24px; }
 .nh.l3 { font-style: italic; font-weight: 400; }
 .terms { font-family: "Times New Roman", Times, serif; font-size: 18px; line-height: 1.5; padding: 12px 0; border-bottom: 1px solid var(--rule); margin: 0; }
 .terms b { font-family: Inter, system-ui, sans-serif; font-size: 13px; font-weight: 500; color: var(--muted); margin-right: 4px; }

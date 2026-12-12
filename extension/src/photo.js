@@ -400,6 +400,16 @@ export function findPageNumber(lines, h) {
   return null;
 }
 
+// The running head at the top of a book page without its page number
+// ("Inledning – aktörer, funktioner 63" → "Inledning – aktörer, funktioner"):
+// the chapter, for the outline of the notes.
+export function runningHead(lines, h) {
+  const top = lines.filter((l) => l.mid < h * 0.15).sort((a, b) => a.mid - b.mid)[0];
+  if (!top) return null;
+  const raw = top.text.trim(), t = raw.replace(/^\d{1,4}\s+|\s+\d{1,4}$/g, "").trim();
+  return t !== raw && t.length > 3 && /\p{L}{3}/u.test(t) ? t : null;
+}
+
 // The page number from the top or bottom line of print read on its own
 // (bands.js), for photos where the whole-page reading missed it.
 function edgePageNumber(edges) {
@@ -555,6 +565,7 @@ export async function readCanvas(ctx, w, h, { lang = "swe+eng", onProgress, band
 
   return {
     page: findPageNumber(lines, h) || edgePageNumber(byLine && byLine.edges),
+    chapter: runningHead(lines, h),
     passages,
     byLine,
     size: { w, h },

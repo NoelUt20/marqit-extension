@@ -2,9 +2,10 @@
 // and for what is copied into Google Docs or Word:
 //
 //   Citation of the book (once)
-//   Heading from the page                 ← the book's own heading, when there is one
-//   p. 63                                 ← the page, once
-//   • A passage …                         ← each highlight in place, short ones too;
+//   Chapter                               ← the book's running head
+//     Section                             ← the page's own headings
+//       s. 63–64                          ← the pages, under each heading
+//       • A passage …                     ← each highlight in place, short ones too;
 //                                           bullets or paragraphs, see "Insert as"
 //
 // Passages keep the book's order (page, then top to bottom). Nothing is
@@ -27,30 +28,75 @@ export function isTerm(c) {
 
 const bare = (t) => t.trim().replace(/[.,;:]+$/, "");
 
-// caps in book order, as blocks: { kind: "heading" | "terms" | "passage", ... }
+// caps in book order, as an outline: { kind: "heading" | "passage", ... }
+//   chapter (level 1)     ← the book's running head, e.g. "Inledning – aktörer, funktioner"
+//   section (level 2, 3)  ← the page's own headings, e.g. "3.2.3 Förarbeten"
+//   passage               ← every highlight, in place
+// A heading is given once: facing pages often carry different running heads,
+// and going back and forth between them must not repeat them.
 export function blocks(caps) {
   const sorted = [...caps].sort((a, b) => pageNum(a.page) - pageNum(b.page) || a.at - b.at || a.order - b.order);
   const out = [];
+  // "3 Förarbeten" in the page and "Förarbeten" in the running head are one heading
+  const key = (t) => String(t || "").toLowerCase().replace(/^\s*\d{1,2}(?:\.\d{1,2})*\.?\s*/, "").replace(/[^\p{L}\p{N}]+/gu, "");
+  const seen = new Set();
+  const same = (a, b) => a && b && (key(a).includes(key(b)) || key(b).includes(key(a)));
   let heading = null;
+  const head = (level, text, c, caps = []) => {
+    if (seen.has(key(text))) return false;
+    seen.add(key(text));
+    out.push({ kind: "heading", level, text, caps, page: c.page });
+    return true;
+  };
   for (const c of sorted) {
-    const same = (a, b) => a && b && (a.includes(b) || b.includes(a));
+    // Running heads: in most books the left (even) page carries the chapter
+    // and the right (odd) page the section.
+    if (c.chapter) head(pageNum(c.page) % 2 === 1 && pageNum(c.page) < 1e9 ? 2 : 1, c.chapter, c);
     if (c.isHeading) {
       heading = c.text;
-      out.push({ kind: "heading", level: c.isHeading, text: c.text, caps: [c], page: c.page });
+      head(c.isHeading, c.text, c, [c]);
       continue;
     }
     if (c.heading && same(c.heading.text, heading)) {
       // the highlighted part of a heading, then the heading in full: keep the full one
       const prev = [...out].reverse().find((b) => b.kind === "heading");
-      if (prev && c.heading.text.length > prev.text.length) prev.text = c.heading.text;
+      if (prev && same(prev.text, c.heading.text) && c.heading.text.length > prev.text.length) { prev.text = c.heading.text; seen.add(key(c.heading.text)); }
       heading = c.heading.text;
     } else if (c.heading && c.heading.text !== heading) {
       heading = c.heading.text;
-      out.push({ kind: "heading", level: c.heading.level, text: c.heading.text, caps: [], page: c.page });
+      head(c.heading.level || 2, c.heading.text, c);
     }
-    // Every highlight stays where it is on the page, short ones too
-    // (Noel doesn't want short highlights gathered into "Key terms").
+    // Every highlight stays where it is on the page, short ones too.
     out.push({ kind: "passage", page: c.page, caps: [c] });
+  }
+  return out;
+}
+
+// The outline with the pages under each heading, as in Noel's own notes:
+//   1.1 Offentlig rätt och civilrätt
+//   s. 1–2
+//   • passage
+// Before the first heading (or with none found) the pages come first.
+const range = (pages) => {
+  const ns = [...new Set(pages.filter(Boolean))].sort((a, b) => pageNum(a) - pageNum(b));
+  if (!ns.length) return "";
+  return ns.length === 1 ? `s. ${ns[0]}` : `s. ${ns[0]}–${ns[ns.length - 1]}`;
+};
+export function outline(caps) {
+  const bs = blocks(caps), out = [];
+  for (let i = 0; i < bs.length; i++) {
+    const b = bs[i];
+    out.push(b);
+    if (b.kind === "heading" || (i === 0 && b.kind === "passage")) {
+      const from = b.kind === "heading" ? i + 1 : i;
+      const pages = [];
+      for (let j = from; j < bs.length && bs[j].kind === "passage"; j++) pages.push(bs[j].page);
+      const r = range(pages);
+      if (r) {
+        const at = b.kind === "heading" ? out.length : out.length - 1;
+        out.splice(at, 0, { kind: "pages", text: r });
+      }
+    }
   }
   return out;
 }
@@ -66,24 +112,14 @@ export function buildDoc(caps, citeFor, layout) {
   for (const [bookId, list] of byBook) {
     const cite = citeFor(bookId);
     if (cite) { text.push(cite.text); html.push(`<p>${cite.html}</p>`); }
-    let page = null;
-    for (const b of blocks(list)) {
-      // The page once, as a small label where a new page starts, not after
-      // every passage.
-      if (b.page !== page) {
-        page = b.page;
-        if (page) { text.push(`p. ${page}`); html.push(`<p><i>p. ${esc(page)}</i></p>`); }
-      }
-      const ref = "";
-      if (b.kind === "heading") {
-        const tag = b.level === 3 ? "h3" : "h2";
+    for (const b of outline(list)) {
+      if (b.kind === "pages") {
+        text.push(b.text);
+        html.push(`<p><span style="color:#888888;font-size:9pt">${esc(b.text)}</span></p>`);
+      } else if (b.kind === "heading") {
+        const tag = `h${Math.min(3, b.level)}`;
         text.push(b.text);
         html.push(`<${tag}>${esc(b.text)}</${tag}>`);
-      } else if (b.kind === "terms") {
-        const terms = b.caps.map((c) => bare(c.text));
-        text.push(`${layout === "bullets" ? "• " : ""}Key terms: ${terms.join("; ")}${ref}`);
-        const line = `<b>Key terms:</b> ${terms.map(esc).join("; ")}${esc(ref)}`;
-        html.push(layout === "bullets" ? `<ul><li>${line}</li></ul>` : `<p>${line}</p>`);
       } else {
         const c = b.caps[0];
         const part = buildInsert({ quote: c.text, quoteHtml: c.html, page: "", citation: null, layout, auto: true, isHeading: 0, headingBefore: null });
@@ -114,20 +150,13 @@ export function buildParas(caps, citeFor, layout, { withCitation = true } = {}) 
       }
       out.push({ text, italic });
     }
-    let page = null;
-    for (const b of blocks(list)) {
-      if (b.page !== page) {
-        page = b.page;
-        if (page) { const t = `p. ${page}`; out.push({ text: t, italic: [[0, t.length]] }); }
-      }
-      if (b.kind === "heading") {
-        out.push({ text: b.text, style: b.level === 3 ? "HEADING_3" : "HEADING_2" });
-      } else if (b.kind === "terms") {
-        const label = "Key terms: ";
-        out.push({ text: label + b.caps.map((c) => bare(c.text)).join("; "), bold: [[0, label.length - 1]], bullet: layout === "bullets" });
+    for (const b of outline(list)) {
+      if (b.kind === "pages") {
+        out.push({ text: b.text, small: true });
+      } else if (b.kind === "heading") {
+        out.push({ text: b.text, style: `HEADING_${Math.min(3, b.level)}` });
       } else {
-        const c = b.caps[0];
-        out.push({ text: c.text, bullet: layout === "bullets" && c.text.split(/\s+/).length <= 60 });
+        out.push({ text: b.caps[0].text, bullet: layout === "bullets" });
       }
     }
   }

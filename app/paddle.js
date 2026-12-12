@@ -536,17 +536,51 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress } = {}) {
   const t = photoThreshold(pieces);
   const byY = strips.map((st, i) => i).sort((a, b) => strips[a].y - strips[b].y);
   const edge = new Set([...byY.slice(0, 3), ...byY.slice(-2)]);
-  const todo = strips.map((st, i) => i).filter((i) => edge.has(i) || pieces[i].some((v) => v > t));
+  const lit = new Set(strips.map((st, i) => i).filter((i) => pieces[i].some((v) => v > t)));
+  // Lines that look like headings are read too, for the outline: taller
+  // print than the body, or a short line set apart from the text around it.
+  const bodyH = median(strips.filter((st) => st.x1 - st.x0 > 15 * st.h).map((st) => st.h)) || median(strips.map((st) => st.h)) || 10;
+  const wide = Math.max(...strips.map((st) => st.x1 - st.x0), 1);
+  const headCand = new Set();
+  byY.forEach((i, k) => {
+    if (edge.has(i)) return;
+    const st = strips[i], up = k > 0 ? st.y - strips[byY[k - 1]].y : 1e9, down = k + 1 < byY.length ? strips[byY[k + 1]].y - st.y : 1e9;
+    const tall = st.h >= bodyH * 1.18 && st.h <= bodyH * 3;
+    const apart = up >= bodyH * 2.2 && st.x1 - st.x0 < wide * 0.85 && down < bodyH * 3.5;
+    if (tall || apart) headCand.add(i);
+  });
+  // headCand may hold highlighted lines too: a highlighted heading is a heading
+  const todo = strips.map((st, i) => i).filter((i) => edge.has(i) || lit.has(i) || headCand.has(i)).slice(0, 80);
   const lines = [];
   for (let n = 0; n < todo.length; n++) {
     const st = strips[todo[n]];
     const seq = await readStrip(S, P.norm, w, h, st);
     say("Reading", 0.15 + 0.8 * (n + 1) / todo.length);
     if (!seq || !seq.length) continue;
-    lines.push({ ...st, chars: letterCells(P, w, h, st, seq), text: seq.map((c) => c.ch).join("") });
+    lines.push({ ...st, chars: letterCells(P, w, h, st, seq), text: seq.map((c) => c.ch).join(""), cand: headCand.has(todo[n]), edge: edge.has(todo[n]) });
   }
   tm.read = performance.now() - T0 - tm.colour - tm.detect;
   relabel(lines, t);
+  // The page's own headings, for the outline. "3.2.3 Förarbeten" is a
+  // level-3 heading by its numbering; otherwise by size.
+  const heads = [];
+  for (const l of lines) {
+    if (!l.cand) continue;
+    const text = tidy(l.text);
+    const m = /^(\d{1,2}(?:\.\d{1,2}){0,3})\.?\s+\p{Lu}/u.exec(text);
+    const words = text.split(/\s+/).length;
+    if (text.length < 3 || text.length > 90 || words > 12 || /[.,;:]$/.test(text) || !/^[\p{Lu}\p{N}§]/u.test(text)) continue;
+    let level = 0;
+    if (m) level = Math.min(3, m[1].split(".").length);
+    else if (l.h >= bodyH * 1.18) level = l.h >= bodyH * 1.5 ? 1 : 2;
+    else if (/^(kapitel|del|avsnitt|chapter|part)\s/i.test(text)) level = 1;
+    else if (words <= 8 && !/\d$/.test(text)) level = 2;   // a short line set apart: a run-in heading
+    if (!level) continue;
+    heads.push({ y: l.y, text, level });
+    // its words are never part of a passage, highlighted or not
+    for (const ch of l.chars) ch.hl = 0;
+  }
+  heads.sort((a, b) => a.y - b.y);
   const ps = assemble(lines);
 
   // unsure words: the reader was not sure of at least one letter
@@ -568,6 +602,14 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress } = {}) {
     }
     return pics.get(line);
   };
+  // The running head at the top, without its page number: the chapter.
+  const top = lines.filter((l) => l.edge && l.y < h * 0.15).sort((a, b) => a.y - b.y)[0];
+  let chapter = null;
+  if (top) {
+    const t = tidy(top.text).replace(/^\d{1,4}\s+|\s+\d{1,4}$/g, "").trim();
+    if (t.length > 3 && t !== tidy(top.text) && /\p{L}{3}/u.test(t)) chapter = t;
+  }
+
   const passages = [];
   for (const p of ps) {
     const unsure = p.words.filter((x) => x.conf < 0.6 && x.text.replace(/[^\p{L}]/gu, "").length > 1);
@@ -575,12 +617,13 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress } = {}) {
     for (const u of unsure) unsureAt.push({ text: u.text, options: [], picture: await picOf(u.line), x0: u.x0, x1: u.x1 });
     passages.push({
       text: tidy(p.text), html: null, colour: p.colour || "yellow",
-      uncertain: unsure.map((u) => u.text), unsureAt, isHeading: 0, heading: null,
+      uncertain: unsure.map((u) => u.text), unsureAt, isHeading: 0,
+      heading: (() => { const y = p.words[0].line.y; const hd = heads.filter((x) => x.y < y - bodyH * 0.3).pop(); return hd ? { text: hd.text, level: hd.level } : null; })(),
     });
   }
   const page = findPageNumber(lines.map((l) => ({ text: l.text, mid: l.y / s, conf: 90 })), h0);
   tm.total = performance.now() - T0;
-  return { page, passages, engine: "new", timings: tm, lines: lines.length, threshold: t };
+  return { page, chapter, heads, passages, engine: "new", timings: tm, lines: lines.length, threshold: t };
 }
 
 export async function readPhotoNew(blob, opts = {}) {
