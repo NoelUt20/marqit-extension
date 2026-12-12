@@ -394,8 +394,10 @@ export function findPageNumber(lines, h) {
   // page often sits a little lower, so the top fifth is searched.
   const top = lines.filter((l) => l.mid < h * 0.2).sort((a, b) => a.mid - b.mid);
   for (const line of top.slice(0, 3)) {
-    const m = /(?:^|\s)(\d{1,4})\s*$/.exec(line.text.trim()) || /^(\d{1,4})\s+\p{L}/u.exec(line.text.trim());
-    if (m && line.text.trim().length > 8) return m[1];
+    // A number first is usually the chapter ("1 Introduktion", "3 Förarbeten"),
+    // so only a larger one counts as the page there.
+    const m = /(?:^|\s)(\d{1,4})\s*$/.exec(line.text.trim()) || /^(\d{2,4})\s+\p{L}/u.exec(line.text.trim());
+    if (m && line.text.trim().length > 8 && (/\d\s*$/.test(line.text.trim()) || +m[1] >= 20)) return m[1];
   }
   return null;
 }

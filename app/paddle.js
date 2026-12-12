@@ -432,14 +432,15 @@ function wordsOf(line) {
   }
   return split.map((w) => {
     const hs = w.filter((c) => c.hl >= 0.3 && c.hue);
-    let colour = null;
+    let colour = null, ang = null;
     if (hs.length) {
       const a = hs.reduce((s, c) => s + c.hue[0], 0) / hs.length, b = hs.reduce((s, c) => s + c.hue[1], 0) / hs.length;
-      colour = hueName(((Math.atan2(b, a) * 180) / Math.PI + 360) % 360);
+      ang = ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360;
+      colour = hueName(ang);
     }
     return {
       text: w.map((c) => c.ch).join(""), share: w.reduce((s, c) => s + c.hl, 0) / w.length, colour,
-      conf: Math.min(...w.map((c) => c.conf)), x0: w[0].a, x1: w[w.length - 1].z, line,
+      conf: Math.min(...w.map((c) => c.conf)), x0: w[0].a, x1: w[w.length - 1].z, line, ang,
     };
   });
 }
@@ -460,6 +461,7 @@ function decide(ws, carry, hi = 0.5, lo = 0.22) {
 
 function tidy(t) {
   return t
+    .replace(/(\d)[º°]/g, "$1")                              // "enskilde.1º": a footnote mark read with a ring
     .replace(/(^|\s)\d{1,2}(?=[a-zåäö])/g, "$1")           // footnote mark glued to the next word
     .replace(/(?<=[a-zåäö.,])\d{1,2}(?=\s|$)/g, "")         // footnote mark after a word
     .replace(/[ōõ]/g, "ö").replace(/[āã]/g, "ä").replace(/[ŌÕ]/g, "Ö").replace(/[ĀÃ]/g, "Ä") // Swedish print has no ō, ā
@@ -467,7 +469,7 @@ function tidy(t) {
 }
 
 function assemble(lines) {
-  lines = [...lines].sort((a, b) => a.y - b.y || a.x0 - b.x0);
+  lines = [...lines].sort((a, b) => a.yd - b.yd || a.x0 - b.x0);
   const long = lines.filter((l) => l.x1 - l.x0 > 15 * l.h);
   if (long.length) {
     const pct = (arr, q) => { const s = Float64Array.from(arr).sort(); return s[Math.floor((s.length - 1) * q)]; };
@@ -478,7 +480,7 @@ function assemble(lines) {
   const rows = [];
   for (const l of lines) {
     const last = rows[rows.length - 1];
-    if (last && Math.abs(last[last.length - 1].y - l.y) < medH * 0.45) last.push(l); else rows.push([l]);
+    if (last && Math.abs(last[last.length - 1].yd - l.yd) < medH * 0.45) last.push(l); else rows.push([l]);
   }
   const passages = [];
   let cur = null;
@@ -492,7 +494,11 @@ function assemble(lines) {
     });
     ws.forEach((w, i) => {
       if (w.on) {
-        if (cur && cur.colour === w.colour && (cur.open || (i > 0 && ws[i - 1].on))) {
+        // the same pen: neon yellow sits right between "yellow" and "green",
+        // so compare the colour itself, not its name
+        const prev = cur && cur.words[cur.words.length - 1];
+        const d = prev && prev.ang != null && w.ang != null ? Math.abs(((prev.ang - w.ang + 540) % 360) - 180) : cur && cur.colour === w.colour ? 0 : 99;
+        if (cur && d < 30 && (cur.open || (i > 0 && ws[i - 1].on))) {
           if (cur.text.endsWith("-") && cur.open && i === 0) cur.text = cur.text.slice(0, -1) + w.text;
           else cur.text += " " + w.text;
           cur.words.push(w);
@@ -504,6 +510,12 @@ function assemble(lines) {
       } else if (cur) cur = null;
     });
     if (cur) cur.open = ws.length > 0 && ws[ws.length - 1].on;
+  }
+  for (const p of passages) {
+    const n = {};
+    for (const w of p.words) if (w.colour) n[w.colour] = (n[w.colour] || 0) + w.text.length;
+    const best = Object.keys(n).sort((a, b) => n[b] - n[a])[0];
+    if (best) p.colour = best;
   }
   return passages;
 }
@@ -534,7 +546,20 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress } = {}) {
   // (page number). The threshold is set from every line on the page.
   const pieces = strips.map((st) => stripPieces(P, w, h, st));
   const t = photoThreshold(pieces);
-  const byY = strips.map((st, i) => i).sort((a, b) => strips[a].y - strips[b].y);
+  // Where each line would be if the page were straight: a tilted or curved
+  // photo puts the right end of a line higher or lower than its left end,
+  // so pieces of one line would otherwise sort between other lines. The
+  // slope is taken from the long lines nearby.
+  {
+    const cx = w / 2, longs = strips.filter((st) => st.x1 - st.x0 > 12 * st.h);
+    const slopeOf = (st) => (st.f(st.x1) - st.f(st.x0)) / Math.max(1, st.x1 - st.x0);
+    for (const st of strips) {
+      const near = longs.filter((o) => Math.abs(o.y - st.y) < 6 * st.h).map(slopeOf);
+      const k = near.length ? median(near) : longs.length ? median(longs.map(slopeOf)) : 0;
+      st.yd = st.y - k * ((st.x0 + st.x1) / 2 - cx);
+    }
+  }
+  const byY = strips.map((st, i) => i).sort((a, b) => strips[a].yd - strips[b].yd);
   const edge = new Set([...byY.slice(0, 3), ...byY.slice(-2)]);
   const lit = new Set(strips.map((st, i) => i).filter((i) => pieces[i].some((v) => v > t)));
   // Lines that look like headings are read too, for the outline: taller
@@ -543,8 +568,9 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress } = {}) {
   const wide = Math.max(...strips.map((st) => st.x1 - st.x0), 1);
   const headCand = new Set();
   byY.forEach((i, k) => {
-    if (edge.has(i)) return;
-    const st = strips[i], up = k > 0 ? st.y - strips[byY[k - 1]].y : 1e9, down = k + 1 < byY.length ? strips[byY[k + 1]].y - st.y : 1e9;
+    // a heading at the very top of a page (a new chapter) is an edge line too
+    if (edge.has(i) && !(strips[i].h >= bodyH * 1.18 && strips[i].h <= bodyH * 3)) return;
+    const st = strips[i], up = k > 0 ? st.yd - strips[byY[k - 1]].yd : 1e9, down = k + 1 < byY.length ? strips[byY[k + 1]].yd - st.yd : 1e9;
     const tall = st.h >= bodyH * 1.18 && st.h <= bodyH * 3;
     const apart = up >= bodyH * 2.2 && st.x1 - st.x0 < wide * 0.85 && down < bodyH * 3.5;
     if (tall || apart) headCand.add(i);
@@ -564,23 +590,37 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress } = {}) {
   // The page's own headings, for the outline. "3.2.3 Förarbeten" is a
   // level-3 heading by its numbering; otherwise by size.
   const heads = [];
+  // only the page being read, not a sliver of the facing page at the side
+  const longL = lines.filter((l) => l.x1 - l.x0 > 15 * l.h);
+  const colL = longL.length ? median(longL.map((l) => l.x0)) : 0, colR = longL.length ? median(longL.map((l) => l.x1)) : w;
   for (const l of lines) {
     if (!l.cand) continue;
+    if (l.x0 < colL - 0.05 * (colR - colL) || l.x1 > colR + 0.05 * (colR - colL)) continue;
     const text = tidy(l.text);
     const m = /^(\d{1,2}(?:\.\d{1,2}){0,3})\.?\s+\p{Lu}/u.exec(text);
     const words = text.split(/\s+/).length;
     if (text.length < 3 || text.length > 90 || words > 12 || /[.,;:]$/.test(text) || !/^[\p{Lu}\p{N}§]/u.test(text)) continue;
     let level = 0;
-    if (m) level = Math.min(3, m[1].split(".").length);
+    if (m) level = m[1].includes(".") ? Math.min(3, m[1].split(".").length) : l.h >= bodyH * 1.5 ? 1 : 2;
     else if (l.h >= bodyH * 1.18) level = l.h >= bodyH * 1.5 ? 1 : 2;
     else if (/^(kapitel|del|avsnitt|chapter|part)\s/i.test(text)) level = 1;
     else if (words <= 8 && !/\d$/.test(text)) level = 2;   // a short line set apart: a run-in heading
     if (!level) continue;
-    heads.push({ y: l.y, text, level });
+    const hd = { y: l.yd, text, level, line: l };
+    heads.push(hd);
     // its words are never part of a passage, highlighted or not
     for (const ch of l.chars) ch.hl = 0;
+    // a heading over two lines: the next line in the same size, close below
+    const next = lines.filter((o) => o !== l && o.yd > l.yd && o.yd - l.yd < l.h * 2.2 && o.h >= l.h * 0.8 && o.x0 >= l.x0 - l.h && !/^\d/.test(o.text.trim()))
+      .sort((a, b) => a.yd - b.yd)[0];
+    const nt = next ? tidy(next.text) : "";
+    if (next && !/[.,;:]$/.test(text) && nt.split(/\s+/).length <= 8 && !/[.,;:]$/.test(nt.replace(/\?$/, ""))) {
+      hd.text = `${text} ${nt}`;
+      for (const ch of next.chars) ch.hl = 0;
+    }
   }
   heads.sort((a, b) => a.y - b.y);
+  for (const hd of heads) delete hd.line;
   const ps = assemble(lines);
 
   // unsure words: the reader was not sure of at least one letter
@@ -618,7 +658,7 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress } = {}) {
     passages.push({
       text: tidy(p.text), html: null, colour: p.colour || "yellow",
       uncertain: unsure.map((u) => u.text), unsureAt, isHeading: 0,
-      heading: (() => { const y = p.words[0].line.y; const hd = heads.filter((x) => x.y < y - bodyH * 0.3).pop(); return hd ? { text: hd.text, level: hd.level } : null; })(),
+      heading: (() => { const y = p.words[0].line.yd; const hd = heads.filter((x) => x.y < y - bodyH * 0.3).pop(); return hd ? { text: hd.text, level: hd.level } : null; })(),
     });
   }
   const page = findPageNumber(lines.map((l) => ({ text: l.text, mid: l.y / s, conf: 90 })), h0);

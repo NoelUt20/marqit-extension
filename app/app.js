@@ -264,7 +264,14 @@ async function pump() {
 // Save what was read straight away, so nothing is lost.
 function keepPage(entry, r) {
   const at = Date.now();
-  entry.page = r.page || "";
+  // No page number found (many books print it only at the foot, or not on
+  // a chapter's first page): the page after the one captured before it.
+  let page = r.page || "";
+  if (!page) {
+    const prev = [...session].reverse().find((p) => p !== entry && p.state === "done" && /^\d+$/.test(p.page || ""));
+    if (prev) page = String(+prev.page + 1);
+  }
+  entry.page = page;
   r.passages.forEach((p, order) => {
     const c = {
       id: uid(), bookId: entry.book, page: entry.page, at, order,

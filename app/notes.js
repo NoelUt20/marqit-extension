@@ -35,7 +35,13 @@ const bare = (t) => t.trim().replace(/[.,;:]+$/, "");
 // A heading is given once: facing pages often carry different running heads,
 // and going back and forth between them must not repeat them.
 export function blocks(caps) {
-  const sorted = [...caps].sort((a, b) => pageNum(a.page) - pageNum(b.page) || a.at - b.at || a.order - b.order);
+  // A page without a number stays where it was captured: just after the
+  // page captured before it (or first).
+  const byTime = [...caps].sort((a, b) => a.at - b.at || a.order - b.order);
+  const eff = new Map();
+  let last = -1;
+  for (const c of byTime) { const n = pageNum(c.page); if (n < 1e9) last = n; eff.set(c, n < 1e9 ? n : last + 0.5); }
+  const sorted = [...caps].sort((a, b) => eff.get(a) - eff.get(b) || a.at - b.at || a.order - b.order);
   const out = [];
   // "3 Förarbeten" in the page and "Förarbeten" in the running head are one heading
   const key = (t) => String(t || "").toLowerCase().replace(/^\s*\d{1,2}(?:\.\d{1,2})*\.?\s*/, "").replace(/[^\p{L}\p{N}]+/gu, "");
