@@ -372,6 +372,7 @@ button:active, .btn:active { transform: scale(.95); }
   margin: 0; max-width: 88vw; padding: 7px 12px; border-radius: 999px; background: #0a0a0ab3; color: #f5f5f5;
   -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); font-size: 13px; text-align: center; animation: rise .3s ease; }
 .docnote.bad { background: #f2c230; color: #0a0a0a; }
+.docnote.tap { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 
 /* menu section label, and the switch row on light screens */
 .mhead { margin: 0; padding: 12px 16px 4px; font-size: 12px; color: #8c8c8c; border-top: 6px solid #0a0a0a66; }

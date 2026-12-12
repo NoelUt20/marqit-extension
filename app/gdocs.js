@@ -18,6 +18,7 @@ export const ready = () => !!CLIENT_ID;
 
 // Kept until it runs out (about an hour), also when the app is closed and
 // opened again from the home screen.
+const TRY = "marqit-gsi-try", TRIED = "marqit-gsi-tried", GRANTED = "marqit-gsi-granted";
 function store() { try { return JSON.parse(localStorage.getItem(KEY) || sessionStorage.getItem(KEY) || "{}"); } catch { return {}; } }
 function keep(v) { localStorage.setItem(KEY, JSON.stringify(v)); }
 
@@ -33,22 +34,40 @@ export function token() {
 }
 
 // Back from Google's sign-in page: the key is in the address (#access_token=…).
+// Returns "token", "consent" (a quiet sign-in needs you to tap Allow
+// again) or false.
 export function takeTokenFromUrl() {
-  if (!location.hash.includes("access_token=")) return false;
-  const p = new URLSearchParams(location.hash.slice(1));
-  keep({ token: p.get("access_token"), until: Date.now() + (Number(p.get("expires_in")) || 3600) * 1000 });
-  history.replaceState(null, "", location.pathname + location.search);
-  return true;
+  const tried = sessionStorage.getItem(TRY);
+  sessionStorage.removeItem(TRY);
+  if (location.hash.includes("access_token=")) {
+    const p = new URLSearchParams(location.hash.slice(1));
+    keep({ token: p.get("access_token"), until: Date.now() + (Number(p.get("expires_in")) || 3600) * 1000 });
+    localStorage.setItem(GRANTED, "1");
+    history.replaceState(null, "", location.pathname + location.search);
+    return "token";
+  }
+  if (location.hash.includes("error=")) {
+    history.replaceState(null, "", location.pathname + location.search);
+    return tried === "quiet" ? "consent" : false;
+  }
+  return false;
 }
 
+// Signed in before on this phone: a new key can be fetched without asking.
+export function granted() { return localStorage.getItem(GRANTED) === "1" || !!store().token; }
+export function triedThisLaunch() { return !!sessionStorage.getItem(TRIED); }
+
 // Go to Google's sign-in page; it comes back to the app.
-export function signIn(hint) {
+// quiet: no questions if you allowed it before (Google's key lasts an hour;
+// this fetches a new one in a second or two, with no screen to tap through).
+export function signIn({ quiet = false } = {}) {
   const redirect = location.origin + location.pathname;
   const q = new URLSearchParams({
     client_id: CLIENT_ID, redirect_uri: redirect, response_type: "token", scope: SCOPE,
-    include_granted_scopes: "true", prompt: hint ? "none" : "consent",
+    include_granted_scopes: "true", prompt: quiet ? "none" : "consent",
   });
-  if (hint) q.set("login_hint", hint);
+  sessionStorage.setItem(TRY, quiet ? "quiet" : "consent");
+  sessionStorage.setItem(TRIED, "1");
   location.assign(`https://accounts.google.com/o/oauth2/v2/auth?${q}`);
 }
 

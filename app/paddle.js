@@ -190,6 +190,10 @@ function colourPlanes(px, w, h) {
     da[i] = b0[i] - b1[i];                    // + pink/red, - green
     db[i] = (b0[i] + b1[i]) / 2 - b2[i];      // + yellow/orange, - blue
     chroma[i] = Math.hypot(da[i], db[i]);
+    // Blue is the colour of shade and daylight on a page lit by a warm lamp
+    // (and the reverse), not of a highlighter here: it counts as paper.
+    const ang = (Math.atan2(db[i], da[i]) * 180) / Math.PI;
+    if (ang < -70 && ang > -160) chroma[i] = 0;
   }
   return { norm, da, db, chroma, ink };
 }
@@ -465,19 +469,13 @@ function tidy(t) {
   return t
     .replace(/(\d)[º°]/g, "$1")                              // "enskilde.1º": a footnote mark read with a ring
     .replace(/(^|\s)\d{1,2}(?=[a-zåäö])/g, "$1")           // footnote mark glued to the next word
-    .replace(/(?<=[a-zåäö.,])\d{1,2}(?=\s|$)/g, "")         // footnote mark after a word
+    .replace(/(?<=[a-zåäö]|[a-zåäö][.,])\d{1,2}(?=\s|$)/g, "")         // footnote mark after a word
     .replace(/[ōõ]/g, "ö").replace(/[āã]/g, "ä").replace(/[ŌÕ]/g, "Ö").replace(/[ĀÃ]/g, "Ä") // Swedish print has no ō, ā
     .replace(/\s+/g, " ").trim();
 }
 
-function assemble(lines) {
-  lines = [...lines].sort((a, b) => a.yd - b.yd || a.x0 - b.x0);
-  const long = lines.filter((l) => l.x1 - l.x0 > 15 * l.h);
-  if (long.length) {
-    const pct = (arr, q) => { const s = Float64Array.from(arr).sort(); return s[Math.floor((s.length - 1) * q)]; };
-    const L0 = pct(long.map((l) => l.x0), 0.1), R0 = pct(long.map((l) => l.x1), 0.9), slack = 0.03 * (R0 - L0);
-    lines = lines.filter((l) => l.x0 >= L0 - slack && l.x1 <= R0 + slack);
-  }
+function assemble(lines, inCol) {
+  lines = [...lines].sort((a, b) => a.yd - b.yd || a.x0 - b.x0).filter(inCol);
   const medH = median(lines.map((l) => l.h)) || 10;
   const rows = [];
   for (const l of lines) {
@@ -524,7 +522,7 @@ function assemble(lines) {
 
 // ---------- the whole page ----------
 
-export async function readCanvasNew(ctx, w0, h0, { onProgress } = {}) {
+export async function readCanvasNew(ctx, w0, h0, { onProgress, debug } = {}) {
   const say = (stage, progress = null) => onProgress && onProgress({ stage, progress });
   const S = await loadReader(say);
   say("Reading", 0);
@@ -562,7 +560,36 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress } = {}) {
     }
   }
   const byY = strips.map((st, i) => i).sort((a, b) => strips[a].yd - strips[b].yd);
-  const edge = new Set([...byY.slice(0, 3), ...byY.slice(-2)]);
+  // The page's own text column, from every printed line (read or not): a
+  // sliver of the facing page at the side, a figure's labels or the desk
+  // are not part of it.
+  const pct = (arr, q) => { const v = Float64Array.from(arr).sort(); return v[Math.floor((v.length - 1) * q)]; };
+  const longS = strips.filter((st) => st.x1 - st.x0 > 15 * st.h);
+  const colL = longS.length ? pct(longS.map((st) => st.x0), 0.1) : 0, colR = longS.length ? pct(longS.map((st) => st.x1), 0.9) : w;
+  const slack = 0.04 * (colR - colL);
+  const inCol = (l) => l.x0 >= colL - slack && l.x1 <= colR + slack;
+  const colIdx = byY.filter((i) => inCol(strips[i]));
+  // the first and last row of the column: running head, page number, foot
+  const rowOf = (ids) => ids.length ? ids.filter((i) => Math.abs(strips[i].yd - strips[ids[0]].yd) < 0.6 * strips[ids[0]].h) : [];
+  const topRow = rowOf(colIdx.slice(0, 4)), footRow = rowOf(colIdx.slice(-3).reverse());
+  // Footnotes sit under a gap in the lower part of the column; the first
+  // line under each such gap is read to see if it starts with a number.
+  const footCand = [];
+  {
+    const ys = colIdx.map((i) => strips[i].yd), diffs = [];
+    for (let k = 1; k < ys.length; k++) if (ys[k] - ys[k - 1] > 0.5 * strips[colIdx[k]].h) diffs.push(ys[k] - ys[k - 1]);
+    const pitch = median(diffs) || 30, top = ys[0], bot = ys[ys.length - 1];
+    for (let k = 1; k < ys.length; k++) {
+      if (ys[k] - ys[k - 1] < 1.6 * pitch || ys[k] < top + 0.5 * (bot - top)) continue;
+      // the first line after the gap, the one furthest left on its row
+      const row = colIdx.slice(k).filter((i) => strips[i].yd - ys[k] < 0.5 * strips[i].h).sort((a, b) => strips[a].x0 - strips[b].x0);
+      footCand.push({ i: row[0], y: ys[k - 1] + 0.5 * pitch });
+    }
+  }
+  // a short piece of print near the top or the foot: a page number
+  const narrow = (i) => strips[i].x1 - strips[i].x0 < 3.5 * strips[i].h;
+  const pageCand = [...colIdx.slice(0, 6), ...colIdx.slice(-4)].filter(narrow);
+  const edge = new Set([...byY.slice(0, 3), ...byY.slice(-2), ...topRow, ...footRow, ...footCand.map((f) => f.i), ...pageCand]);
   const lit = new Set(strips.map((st, i) => i).filter((i) => pieces[i].some((v) => v > t)));
   // Lines that look like headings are read too, for the outline: taller
   // print than the body, or a short line set apart from the text around it.
@@ -585,7 +612,7 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress } = {}) {
     const seq = await readStrip(S, P.norm, w, h, st);
     say("Reading", 0.15 + 0.8 * (n + 1) / todo.length);
     if (!seq || !seq.length) continue;
-    lines.push({ ...st, chars: letterCells(P, w, h, st, seq), text: seq.map((c) => c.ch).join(""), cand: headCand.has(todo[n]), edge: edge.has(todo[n]) });
+    lines.push({ ...st, chars: letterCells(P, w, h, st, seq), text: seq.map((c) => c.ch).join(""), cand: headCand.has(todo[n]), edge: edge.has(todo[n]), idx: todo[n], pc: pieces[todo[n]] });
   }
   tm.read = performance.now() - T0 - tm.colour - tm.detect;
   relabel(lines, t);
@@ -593,11 +620,28 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress } = {}) {
   // level-3 heading by its numbering; otherwise by size.
   const heads = [];
   // only the page being read, not a sliver of the facing page at the side
-  const longL = lines.filter((l) => l.x1 - l.x0 > 15 * l.h);
-  const colL = longL.length ? median(longL.map((l) => l.x0)) : 0, colR = longL.length ? median(longL.map((l) => l.x1)) : w;
+  // "3.2" and "Politiska aktörer på statsnivå" are read as two pieces of
+  // one row: put the number back in front of its heading.
+  for (const num of [...lines]) {
+    if (!/^\d{1,2}(?:\.\d{1,2}){0,3}\.?$/.test(num.text.trim()) || topRow.includes(num.idx) || pageCand.includes(num.idx)) continue;
+    const right = lines.filter((o) => o !== num && o.x0 > num.x1 - 2 && o.x0 - num.x1 < 6 * bodyH && Math.abs(o.yd - num.yd) < 0.6 * Math.max(o.h, num.h) && o.x1 - o.x0 < wide * 0.85)
+      .sort((a, b) => a.x0 - b.x0)[0];
+    if (!right || !lines.includes(right)) continue;
+    const merged = { ...right, x0: num.x0, h: Math.max(num.h, right.h), cand: num.cand || right.cand, text: `${num.text.trim()} ${right.text}`,
+      chars: [...num.chars, { ch: " ", hl: 0, hue: null, conf: 1, px: new Float32Array(0) }, ...right.chars], numbered: true };
+    lines.splice(lines.indexOf(num), 1);
+    lines.splice(lines.indexOf(right), 1, merged);
+  }
+  // Footnotes: small print under a gap at the foot of the page, each
+  // starting with its number. Nothing from there down is a note.
+  let footY = Infinity;
+  for (const f of footCand) {
+    const first = lines.find((l) => l.idx === f.i);
+    if (first && /^\d{1,3}\.?\s*\p{L}|^\d{1,3}\.\s+\S/u.test(tidy(first.text))) { footY = f.y; break; }
+  }
+  const body = (l) => inCol(l) && l.yd < footY;
   for (const l of lines) {
-    if (!l.cand) continue;
-    if (l.x0 < colL - 0.05 * (colR - colL) || l.x1 > colR + 0.05 * (colR - colL)) continue;
+    if (!l.cand || !body(l)) continue;
     const text = tidy(l.text);
     const m = /^(\d{1,2}(?:\.\d{1,2}){0,3})\.?\s+\p{Lu}/u.exec(text);
     const words = text.split(/\s+/).length;
@@ -613,7 +657,9 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress } = {}) {
     // its words are never part of a passage, highlighted or not
     for (const ch of l.chars) ch.hl = 0;
     // a heading over two lines: the next line in the same size, close below
-    const next = lines.filter((o) => o !== l && o.yd > l.yd && o.yd - l.yd < l.h * 2.2 && o.h >= l.h * 0.8 && o.x0 >= l.x0 - l.h && !/^\d/.test(o.text.trim()))
+    const textX = l.numbered ? l.x0 + 3 * bodyH : l.x0;
+    const next = lines.filter((o) => o !== l && body(o) && o.yd > l.yd && o.yd - l.yd < l.h * 2.2 && o.h >= l.h * 0.8 && o.x0 >= l.x0 - l.h
+      && Math.abs(o.x0 - textX) < 4 * bodyH && o.x1 - o.x0 < wide * 0.85 && !/^\d/.test(o.text.trim()))
       .sort((a, b) => a.yd - b.yd)[0];
     const nt = next ? tidy(next.text) : "";
     if (next && !/[.,;:]$/.test(text) && nt.split(/\s+/).length <= 8 && !/[.,;:]$/.test(nt.replace(/\?$/, ""))) {
@@ -623,7 +669,7 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress } = {}) {
   }
   heads.sort((a, b) => a.y - b.y);
   for (const hd of heads) delete hd.line;
-  const ps = assemble(lines);
+  const ps = assemble(lines, body);
 
   // unsure words: the reader was not sure of at least one letter
   const pics = new Map();
@@ -645,11 +691,37 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress } = {}) {
     return pics.get(line);
   };
   // The running head at the top, without its page number: the chapter.
-  const top = lines.filter((l) => l.edge && l.y < h * 0.15).sort((a, b) => a.y - b.y)[0];
-  let chapter = null;
-  if (top) {
-    const t = tidy(top.text).replace(/^\d{1,4}\s+|\s+\d{1,4}$/g, "").trim();
-    if (t.length > 3 && t !== tidy(top.text) && /\p{L}{3}/u.test(t)) chapter = t;
+  // The first row of the page's column, which may be read in pieces
+  // ("64" and "Konstitutionella aktörer"); a photo often shows the desk
+  // above the page, so this is not simply the top of the picture.
+  const rowText = (row) => lines.filter((l) => row.includes(l.idx)).sort((a, b) => a.x0 - b.x0).map((l) => tidy(l.text)).join(" ").trim();
+  // the reader's least sure letter in the running head (small print on a
+  // far-off photo comes out as "Konstirutionella aktóre")
+  const headConf = Math.min(1, ...lines.filter((l) => topRow.includes(l.idx)).flatMap((l) => l.chars.filter((c) => /\p{L}/u.test(c.ch)).map((c) => c.conf)));
+  const headRow = rowText(topRow), footText = rowText(footRow);
+  let chapter = null, rowPage = null;
+  if (headRow) {
+    const t = headRow.replace(/^(?:\d{1,4}\s+)+|(?:\s+\d{1,4})+$/g, "").trim();
+    if (t.length > 3 && t !== headRow && /\p{L}{3}/u.test(t) && headConf >= 0.6) chapter = t;
+    const m = /(?:^|\s)(\d{1,4})$/.exec(headRow) || /^(\d{1,4})\s+\p{L}/u.exec(headRow);
+    if (m && (/\d$/.test(headRow) || +m[1] >= 20)) rowPage = m[1];
+  }
+  if (!rowPage) {
+    // "64" read on its own: the one beside a line of print on its row
+    const near = (l) => {
+      const o = lines.filter((x) => x !== l && inCol(x) && Math.abs(x.yd - l.yd) < 2 * l.h && !/^\d+$/.test(x.text.trim()));
+      return Math.min(1e9, ...o.map((x) => Math.max(x.x0 - l.x1, l.x0 - x.x1)));
+    };
+    const nums = lines.filter((l) => pageCand.includes(l.idx) && l.x0 >= colL - 0.5 * l.h && l.x1 <= colR + 0.5 * l.h && /^\d{1,4}$/.test(l.text.trim())).sort((a, b) => near(a) - near(b));
+    if (nums.length) rowPage = nums[0].text.trim();
+    else if (/^\d{1,4}$/.test(footText)) rowPage = footText;
+  }
+  if (!chapter) {
+    const top = lines.filter((l) => l.edge && l.y < h * 0.15).sort((a, b) => a.y - b.y)[0];
+    if (top) {
+      const t = tidy(top.text).replace(/^\d{1,4}\s+|\s+\d{1,4}$/g, "").trim();
+      if (t.length > 3 && t !== tidy(top.text) && /\p{L}{3}/u.test(t)) chapter = t;
+    }
   }
 
   const passages = [];
@@ -659,13 +731,15 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress } = {}) {
     for (const u of unsure) unsureAt.push({ text: u.text, options: [], picture: await picOf(u.line), x0: u.x0, x1: u.x1 });
     passages.push({
       text: tidy(p.text), html: null, colour: p.colour || "yellow",
-      uncertain: unsure.map((u) => u.text), unsureAt, isHeading: 0,
+      uncertain: unsure.map((u) => u.text), unsureAt, isHeading: 0, y: p.words[0].line.yd,
       heading: (() => { const y = p.words[0].line.yd; const hd = heads.filter((x) => x.y < y - bodyH * 0.3).pop(); return hd ? { text: hd.text, level: hd.level } : null; })(),
     });
   }
-  const page = findPageNumber(lines.map((l) => ({ text: l.text, mid: l.y / s, conf: 90 })), h0);
+  const page = rowPage || findPageNumber(lines.map((l) => ({ text: l.text, mid: l.y / s, conf: 90 })), h0);
   tm.total = performance.now() - T0;
-  return { page, chapter, heads, passages, engine: "new", timings: tm, lines: lines.length, threshold: t };
+  const out = { page, chapter, heads, passages, engine: "new", timings: tm, lines: lines.length, threshold: t };
+  if (debug) out.debug = { headConf, col: [colL, colR], cs: colIdx.map((i) => [Math.round(strips[i].yd), Math.round(strips[i].x0), Math.round(strips[i].x1), Math.round(strips[i].h)]).join(' '), headRow, footText, footY, ps: ps.map((p) => ({ text: p.text, str: p.words.map((w) => Math.round(w.ang)), y: Math.round(p.words[0].line.yd), x: Math.round(p.words[0].x0 + p.words[0].line.x0) })), q: (() => { const v = Float64Array.from(pieces.flat()).sort(); return [0.5, 0.75, 0.9, 0.95, 0.98, 0.99].map((k) => +v[Math.floor((v.length - 1) * k)].toFixed(2)); })(), w, h, bodyH, colL, colR, lines: lines.map((l) => ({ y: Math.round(l.yd), x0: Math.round(l.x0), x1: Math.round(l.x1), h: +l.h.toFixed(1), hl: +(l.chars.reduce((a, c) => a + c.hl, 0) / Math.max(1, l.chars.length)).toFixed(2), cand: l.cand, edge: l.edge, pm: +median(l.pc).toFixed(1), p9: +(Float64Array.from(l.pc).sort()[Math.floor(l.pc.length * 0.9)] || 0).toFixed(1), text: l.text })) };
+  return out;
 }
 
 export async function readPhotoNew(blob, opts = {}) {

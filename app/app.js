@@ -325,7 +325,13 @@ function keepPage(entry, r) {
     if (prev) page = String(+prev.page + 1);
   }
   entry.page = page;
-  r.passages.forEach((p, order) => {
+  // The page's own headings go into the outline too, highlighted or not
+  // ("3.2.2 Riksdagen" with nothing under it yet), in their place on the page.
+  let items = r.passages;
+  if (r.heads && r.heads.length && r.passages.every((p) => p.y != null)) {
+    items = [...r.heads.map((h) => ({ text: h.text, isHeading: h.level, y: h.y, colour: "yellow" })), ...r.passages].sort((a, b) => a.y - b.y);
+  }
+  items.forEach((p, order) => {
     const c = {
       id: uid(), bookId: entry.book, page: entry.page, at, order,
       text: p.text, html: p.html || null, colour: p.colour || "yellow",
@@ -722,13 +728,29 @@ async function openFix(c, word, after) {
 // A short line on the camera screen, so you see the doc being written to
 // without opening the notes.
 let noteTimer = 0;
-function docNote(text, bad = false) {
+// The line over the shutter about the Google Doc. With onTap it stays until
+// tapped (sign in again) or for a while (open the doc).
+let noteTap = null;
+function docNote(text, bad = false, onTap = null, ms = null) {
   const el = $("docNote");
   el.textContent = text;
   el.classList.toggle("bad", bad);
+  el.classList.toggle("tap", !!onTap);
   el.hidden = false;
+  noteTap = onTap;
   clearTimeout(noteTimer);
-  noteTimer = setTimeout(() => { el.hidden = true; }, bad ? 8000 : 3000);
+  const stay = ms != null ? ms : onTap && bad ? 0 : bad ? 8000 : 3000;
+  if (stay) noteTimer = setTimeout(() => { el.hidden = true; noteTap = null; }, stay);
+}
+$("docNote").addEventListener("click", () => { if (noteTap) { const f = noteTap; noteTap = null; $("docNote").hidden = true; f(); } });
+const docUrl = () => `https://docs.google.com/document/d/${db.gdoc.id}/edit`;
+const docName = () => (db.gdoc.title ? `“${db.gdoc.title}”` : "your doc");
+const openDoc = () => window.open(docUrl(), "_blank");
+function signInAgain() { save(); gdocs.signIn({ quiet: gdocs.granted() }); }
+function askSignIn() {
+  $("sendDoc").hidden = false;
+  $("sendDoc").textContent = "Sign in to send";
+  docNote("Not sent yet: Google signed you out. Tap here to sign in", true, signInAgain);
 }
 
 function gdocOn() { return gdocs.ready() && db.gdoc && db.gdoc.id; }
@@ -736,7 +758,7 @@ function gdocOn() { return gdocs.ready() && db.gdoc && db.gdoc.id; }
 function autoSend() { if (gdocOn() && db.gdoc.auto !== false) sendToDoc(); }
 
 let sending = false, sendAgain = false;
-async function sendToDoc(fromTap = false) {
+async function sendToDoc(fromTap = false, again = false) {
   if (!gdocOn()) return;
   // A page finished while the one before it was still being sent: send it
   // right after, instead of dropping it.
@@ -744,13 +766,20 @@ async function sendToDoc(fromTap = false) {
   // Everything not sent yet from this session (also pages scanned before the
   // doc was connected), and anything newer than when the doc was chosen.
   const inSession = new Set(session.flatMap((p) => p.ids || []));
-  const caps = db.captures.filter((c) => !c.sent && (inSession.has(c.id) || c.at >= (db.gdoc.since || 0)));
-  if (!caps.length) { if (fromTap) $("toast").textContent = "Everything is already in your doc."; return; }
+  // again: this session's pages once more, headings and all (when they
+  // didn't turn up in the doc)
+  const caps = again ? db.captures.filter((c) => inSession.has(c.id))
+    : db.captures.filter((c) => !c.sent && (inSession.has(c.id) || c.at >= (db.gdoc.since || 0)));
+  if (!caps.length) {
+    if (fromTap) {
+      $("toast").textContent = `Already sent. New notes go at the very end of ${docName()}.`;
+      docNote(`Already in ${docName()}, at the end · tap to open`, false, openDoc, 6000);
+    }
+    return;
+  }
   if (!gdocs.token()) {
-    if (fromTap) { save(); gdocs.signIn(); return; }
-    $("sendDoc").hidden = false;
-    $("sendDoc").textContent = "Sign in to send";
-    docNote("Not sent: sign in to Google again (notes → Sign in to send)", true);
+    if (fromTap) { signInAgain(); return; }
+    askSignIn();
     return;
   }
   sending = true;
@@ -758,11 +787,11 @@ async function sendToDoc(fromTap = false) {
   try {
     db.gdoc.cited = db.gdoc.cited || {};
     const books = [...new Set(caps.map((c) => c.bookId))];
-    const seen = new Set(db.gdoc.heads || []);
+    const seen = new Set(again ? [] : db.gdoc.heads || []);
     const paras = [];
     for (const b of books) {
       const list = caps.filter((c) => c.bookId === b);
-      paras.push(...buildParas(list, (id) => citeOf(db.books.find((x) => x.id === id)), db.layout, { withCitation: !db.gdoc.cited[b], seen }));
+      paras.push(...buildParas(list, (id) => citeOf(db.books.find((x) => x.id === id)), db.layout, { withCitation: again || !db.gdoc.cited[b], seen }));
     }
     // Pictures you added: through your Drive for a moment (see gdocs.js).
     const ups = [];
@@ -790,17 +819,17 @@ async function sendToDoc(fromTap = false) {
       for (const { up } of ups) up.keep ? up.revoke() : up.remove();
     }
     for (const b of books) db.gdoc.cited[b] = true;
-    db.gdoc.heads = [...seen].slice(-300);
+    db.gdoc.heads = [...new Set([...(db.gdoc.heads || []), ...seen])].slice(-300);
     for (const c of caps) c.sent = true;
     save();
     $("sendDoc").textContent = "Send to Doc";
-    $("toast").textContent = `Sent to ${db.gdoc.title || "your doc"}.`;
+    $("toast").textContent = `Added at the end of ${docName()}.`;
     setTimeout(() => { $("toast").textContent = ""; }, 3500);
-    docNote(`Sent to ${db.gdoc.title || "your doc"} ✓`);
+    docNote(`Added at the end of ${docName()} ✓ · tap to open`, false, openDoc, 4000);
   } catch (e) {
     console.error(e, e.detail);
     let msg;
-    if (e.signin) { $("sendDoc").textContent = "Sign in to send"; msg = "Not sent: sign in to Google again (notes → Sign in to send)"; }
+    if (e.signin || (e.status === 401 && !e.drive)) { sending = false; askSignIn(); return; }
     else if (e.status === 404) msg = "Not sent: that Google Doc wasn’t found. Check the link under Book.";
     else if (e.drive && (e.status === 403 || e.status === 401)) msg = "Picture not sent: tap Connect Google again to allow pictures (and turn on the Google Drive API).";
     else if (e.status === 403) msg = "Not sent: Google refused (403). Is the Docs API on, and is the doc yours?";
@@ -823,7 +852,8 @@ function renderGdoc() {
   const g = db.gdoc || {};
   $("gdocLink").value = g.link || "";
   $("gdocAutoRow").setAttribute("aria-pressed", String(g.auto !== false));
-  $("gdocAutoRow").hidden = $("gdocSendNow").hidden = !g.id;
+  $("gdocAutoRow").hidden = $("gdocSendNow").hidden = $("gdocWhere").hidden = $("gdocAgain").hidden = !g.id;
+  if (g.id) $("gdocOpen").href = `https://docs.google.com/document/d/${g.id}/edit`;
   const signed = !!gdocs.token();
   box.textContent = g.id
     ? `Writing into ${g.title ? `“${g.title}”` : "your doc"}${signed ? "." : ". Tap Connect Google to send."}`
@@ -964,6 +994,7 @@ $("gdocLink").addEventListener("change", async (e) => {
 });
 $("gdocAutoRow").addEventListener("click", () => { db.gdoc = { ...(db.gdoc || {}), auto: !(db.gdoc && db.gdoc.auto === false) ? false : true }; save(); renderGdoc(); });
 $("gdocSendNow").addEventListener("click", () => sendToDoc(true));
+$("gdocAgain").addEventListener("click", () => sendToDoc(true, true));
 $("toDoc").addEventListener("click", () => show("doc"));
 $("docBack").addEventListener("click", () => { renderScanBar(); show("scan"); });
 $("gdocConnect").addEventListener("click", () => { save(); gdocs.signIn(); });
@@ -1060,9 +1091,16 @@ if ("serviceWorker" in navigator && location.protocol === "https:") {
 }
 
 // Back from Google's sign-in: send what is waiting.
-if (gdocs.takeTokenFromUrl() && gdocOn()) {
+const back = gdocs.takeTokenFromUrl();
+if (back === "token" && gdocOn()) {
   gdocs.docTitle(db.gdoc.id).then((t) => { db.gdoc.title = t; save(); }).catch(() => {});
   sendToDoc();
+} else if (back === "consent" && gdocOn()) {
+  askSignIn();
+} else if (gdocOn() && db.gdoc.auto !== false && !gdocs.token() && gdocs.granted() && !gdocs.triedThisLaunch()) {
+  // Google's key lasts an hour: fetch a new one now, before you start
+  // scanning, so every page goes into the doc as it is read.
+  signInAgain();
 }
 $("sendDoc").hidden = !gdocOn();
 
