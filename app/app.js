@@ -9,6 +9,8 @@
 // number taken from the running head. It all runs on the phone.
 
 import { readPhoto, readCanvas } from "../extension/src/photo.js";
+// The new reader (PaddleOCR, see paddle.js) is loaded only when it is used.
+const paddle = () => import("./paddle.js");
 import { formatCitation, hasSource } from "../extension/src/citation.js";
 import { blocks, buildDoc, buildParas } from "./notes.js";
 import * as gdocs from "./gdocs.js";
@@ -176,9 +178,14 @@ async function pump() {
   renderQueue();
   if (current === "result") renderSession();
   try {
-    const r = await serial(() => job.run(({ stage, progress: p }) => {
-      job.entry.progress = stage === "Reading" && p != null ? Math.round(p * 100) : job.entry.progress;
-    }));
+    let t0 = 0;
+    const r = await serial(() => { t0 = performance.now(); return job.run(({ stage, progress: p }) => {
+      job.entry.stage = stage;
+      job.entry.progress = p != null ? Math.round(p * 100) : job.entry.progress;
+    }); });
+    job.entry.ms = Math.round(performance.now() - t0);
+    job.entry.engine = r.engine || "classic";
+    job.entry.fellBack = !!r.fellBack;
     keepPage(job.entry, r);
     job.entry.state = "done";
     autoSend();
@@ -211,6 +218,19 @@ function keepPage(entry, r) {
   save();
 }
 
+// Which reader reads pages: "new" (PaddleOCR) or "classic" (Tesseract).
+// If the new one fails (old phone, out of memory), the classic one takes over.
+let reader = localStorage.getItem("marqit-reader") === "classic" ? "classic" : "new";
+function readWith(newRun, classicRun) {
+  if (reader !== "new") return async (onProgress) => ({ ...(await classicRun(onProgress)), engine: "classic" });
+  return async (onProgress) => {
+    try { return await newRun(onProgress); } catch (e) {
+      console.error("new reader failed, using classic", e);
+      return { ...(await classicRun(onProgress)), engine: "classic", fellBack: true };
+    }
+  };
+}
+
 async function captureFromCamera() {
   if (!camera) return;
   moved = 0;
@@ -222,11 +242,17 @@ async function captureFromCamera() {
   captured(shot.canvas.toDataURL("image/jpeg", 0.5));
   setHint("Captured. Turn the page.");
   const pic = new Promise((res) => shot.canvas.toBlob(res, "image/jpeg", 0.92));
-  enqueue((onProgress) => readCanvas(shot.ctx, shot.w, shot.h, { bands: true, onProgress }), pic);
+  enqueue(readWith(
+    async (onProgress) => (await paddle()).readCanvasNew(shot.ctx, shot.w, shot.h, { onProgress }),
+    (onProgress) => readCanvas(shot.ctx, shot.w, shot.h, { bands: true, onProgress }),
+  ), pic);
 }
 
 function readFiles(files) {
-  for (const f of [...files]) enqueue((onProgress) => readPhoto(f, { onProgress }), Promise.resolve(f));
+  for (const f of [...files]) enqueue(readWith(
+    async (onProgress) => (await paddle()).readPhotoNew(f, { onProgress }),
+    (onProgress) => readPhoto(f, { onProgress }),
+  ), Promise.resolve(f));
 }
 
 // ---------- capture feedback ----------
@@ -440,7 +466,8 @@ function renderSession() {
     const head = document.createElement("div");
     head.className = "pagehead";
     if (pg.state === "done") {
-      head.innerHTML = `<span>Page <input class="page" inputmode="numeric" placeholder="–" aria-label="Page number" value="${esc(pg.page)}"></span>${pictures.has(pg.id) ? '<button class="plain small savepic" style="text-decoration:underline;font-size:13px">Save picture</button>' : ""}`;
+      const how = pg.ms ? `<span class="readinfo">${pg.engine === "new" ? "New reader" : pg.fellBack ? "Classic (new failed)" : "Classic reader"} · ${(pg.ms / 1000).toFixed(1)} s</span>` : "";
+      head.innerHTML = `<span>Page <input class="page" inputmode="numeric" placeholder="–" aria-label="Page number" value="${esc(pg.page)}"></span>${how}${pictures.has(pg.id) ? '<button class="plain small savepic" style="text-decoration:underline;font-size:13px">Save picture</button>' : ""}`;
       const sp = head.querySelector(".savepic");
       if (sp) sp.addEventListener("click", async () => {
         // The exact picture marqit read, to send along when something came out wrong.
@@ -455,7 +482,7 @@ function renderSession() {
         save();
       });
     } else {
-      head.innerHTML = `<span>${pg.state === "failed" ? "Page not read" : pg.state === "reading" ? `Reading${pg.progress ? ` ${pg.progress}%` : ""}…` : "Waiting…"}</span>`;
+      head.innerHTML = `<span>${pg.state === "failed" ? "Page not read" : pg.state === "reading" ? `${pg.stage && pg.stage.startsWith("Getting") ? "Getting the new reader (first time only)" : "Reading"}${pg.progress ? ` ${pg.progress}%` : ""}…` : "Waiting…"}</span>`;
     }
     box.appendChild(head);
     if (pg.state === "failed") { const p = document.createElement("p"); p.className = "failed"; p.textContent = pg.error; box.appendChild(p); continue; }
@@ -716,6 +743,17 @@ $("gdocLink").addEventListener("change", async (e) => {
 });
 $("gdocAuto").addEventListener("change", (e) => { db.gdoc = { ...(db.gdoc || {}), auto: e.target.checked }; save(); });
 $("gdocConnect").addEventListener("click", () => { save(); gdocs.signIn(); });
+const showReader = () => {
+  $("readerBtn").textContent = reader === "new" ? "New" : "Classic";
+  $("readerBtn").setAttribute("aria-pressed", String(reader === "new"));
+};
+showReader();
+$("readerBtn").addEventListener("click", () => {
+  reader = reader === "new" ? "classic" : "new";
+  localStorage.setItem("marqit-reader", reader);
+  showReader();
+  setHint(reader === "new" ? "New reader on (PaddleOCR). Each page shows which reader read it and how long it took." : "Classic reader on (Tesseract).");
+});
 $("autoBtn").setAttribute("aria-pressed", String(auto));
 $("autoBtn").addEventListener("click", () => {
   auto = !auto;

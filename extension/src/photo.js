@@ -74,7 +74,7 @@ async function decode(blob) {
 }
 
 // Load a File/Blob into a canvas, scaled down if it is very large.
-async function toCanvas(blob) {
+export async function toCanvas(blob) {
   let bitmap;
   try {
     bitmap = await decode(blob);

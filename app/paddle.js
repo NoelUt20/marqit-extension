@@ -1,0 +1,590 @@
+// The "new reader": PaddleOCR PP-OCRv6 small (Apache-2.0) run on the phone
+// with ONNX Runtime Web. Nothing leaves the phone.
+//
+// 1. Light: the paper's own colour is measured in 64-pixel tiles and divided
+//    out, so warm, dim or shadowed pages all look like white paper.
+// 2. Lines: the detector finds each line of print; each one is followed along
+//    its own curve and straightened (pages bend near the spine).
+// 3. Letters: the recogniser reads each straightened line and says where
+//    along the line each letter sits.
+// 4. Highlight: for each letter, how coloured the paper around it is
+//    (brightness left out). The split between "paper" and "highlighter" is
+//    worked out per photo, so a dark noisy photo and a clean one are judged
+//    alike. Words are taken whole; at the ends of a stroke, where the
+//    highlighter fades, a word next to a highlighted word needs less colour.
+// 5. Tidy: only lines in the main column (no margin notes or sticky tabs),
+//    hyphens joined across lines, footnote marks dropped.
+
+import * as ort from "./lib/ort/ort.wasm.min.mjs";
+import { toCanvas, findPageNumber } from "../extension/src/photo.js";
+
+const LONG_SIDE = 2048;
+const here = (p) => new URL(p, import.meta.url).href;
+const MODELS = {
+  det: here("models/ppocrv6_small_det.onnx"),
+  rec: here("models/ppocrv6_small_rec.onnx"),
+  dict: here("models/ppocrv6_dict.txt"),
+};
+
+ort.env.wasm.wasmPaths = here("lib/ort/");
+ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+
+let loading = null;
+
+// Downloads (once; the service worker keeps them) and starts the two models.
+async function fetchWithProgress(url, onBytes) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`model ${res.status}`);
+  if (!res.body) { const b = await res.arrayBuffer(); onBytes(b.byteLength); return b; }
+  const reader = res.body.getReader(), parts = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value); got += value.length; onBytes(value.length);
+  }
+  const out = new Uint8Array(got);
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out.buffer;
+}
+
+export function loadReader(say = () => {}) {
+  if (loading) return loading;
+  loading = (async () => {
+    let got = 0;
+    const TOTAL = 31.1e6;
+    const tick = (n) => { got += n; say("Getting the new reader (first time only)", Math.min(1, got / TOTAL)); };
+    const [detBuf, recBuf, dictText] = await Promise.all([
+      fetchWithProgress(MODELS.det, tick), fetchWithProgress(MODELS.rec, tick),
+      fetch(MODELS.dict).then((r) => r.text()),
+    ]);
+    say("Starting the new reader");
+    const opts = { executionProviders: ["wasm"], graphOptimizationLevel: "all" };
+    const det = await ort.InferenceSession.create(new Uint8Array(detBuf), opts);
+    const rec = await ort.InferenceSession.create(new Uint8Array(recBuf), opts);
+    const chars = ["<blank>", ...dictText.split("\n").map((l) => l.replace(/\r$/, "")).filter((l, i, a) => !(i === a.length - 1 && l === "")), " "];
+    return { det, rec, chars };
+  })();
+  loading.catch(() => { loading = null; });
+  return loading;
+}
+
+// ---------- 1. light and colour ----------
+
+function median(a) {
+  if (!a.length) return 0;
+  const s = Float64Array.from(a).sort();
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+// Paper colour per 64-px tile: the middle colour of the brightest 30% of pixels.
+function paperGrid(px, w, h, T = 64) {
+  const gx = Math.ceil(w / T), gy = Math.ceil(h / T);
+  const grid = [new Float32Array(gx * gy), new Float32Array(gx * gy), new Float32Array(gx * gy)];
+  for (let i = 0; i < gy; i++) {
+    for (let j = 0; j < gx; j++) {
+      const sums = [], rs = [], gs = [], bs = [];
+      for (let y = i * T; y < Math.min(h, (i + 1) * T); y++) {
+        for (let x = j * T; x < Math.min(w, (j + 1) * T); x++) {
+          const k = (y * w + x) * 4;
+          rs.push(px[k]); gs.push(px[k + 1]); bs.push(px[k + 2]); sums.push(px[k] + px[k + 1] + px[k + 2]);
+        }
+      }
+      const sorted = Float64Array.from(sums).sort();
+      const cut = sorted[Math.floor((sorted.length - 1) * 0.7)];
+      const R = [], G = [], B = [];
+      for (let n = 0; n < sums.length; n++) if (sums[n] >= cut) { R.push(rs[n]); G.push(gs[n]); B.push(bs[n]); }
+      grid[0][i * gx + j] = median(R); grid[1][i * gx + j] = median(G); grid[2][i * gx + j] = median(B);
+    }
+  }
+  // 5x5 median then a light 3x3 smoothing, per channel (a tile that is all
+  // highlighter is outvoted by the paper around it).
+  for (let c = 0; c < 3; c++) {
+    const src = grid[c], med = new Float32Array(src.length), sm = new Float32Array(src.length);
+    for (let i = 0; i < gy; i++) for (let j = 0; j < gx; j++) {
+      const v = [];
+      for (let di = -2; di <= 2; di++) for (let dj = -2; dj <= 2; dj++) {
+        const y = Math.min(gy - 1, Math.max(0, i + di)), x = Math.min(gx - 1, Math.max(0, j + dj));
+        v.push(src[y * gx + x]);
+      }
+      med[i * gx + j] = median(v);
+    }
+    for (let i = 0; i < gy; i++) for (let j = 0; j < gx; j++) {
+      let s = 0, n = 0;
+      for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+        const y = Math.min(gy - 1, Math.max(0, i + di)), x = Math.min(gx - 1, Math.max(0, j + dj));
+        const wt = (di ? 1 : 2) * (dj ? 1 : 2); s += med[y * gx + x] * wt; n += wt;
+      }
+      sm[i * gx + j] = s / n;
+    }
+    grid[c] = sm;
+  }
+  return { grid, gx, gy, T };
+}
+
+// Bilinear lookup of the tile grid at a pixel (tile centres, as an image resize does).
+function gridAt(G, x, y, w, h, out) {
+  const { grid, gx, gy } = G;
+  let fx = (x + 0.5) * gx / w - 0.5, fy = (y + 0.5) * gy / h - 0.5;
+  fx = Math.max(0, Math.min(gx - 1, fx)); fy = Math.max(0, Math.min(gy - 1, fy));
+  const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(gx - 1, x0 + 1), y1 = Math.min(gy - 1, y0 + 1);
+  const ax = fx - x0, ay = fy - y0;
+  for (let c = 0; c < 3; c++) {
+    const g = grid[c];
+    out[c] = (g[y0 * gx + x0] * (1 - ax) + g[y0 * gx + x1] * ax) * (1 - ay) + (g[y1 * gx + x0] * (1 - ax) + g[y1 * gx + x1] * ax) * ay;
+  }
+}
+
+function blurPlane(src, w, h, sigma) {
+  const r = Math.ceil(sigma * 3), k = new Float32Array(2 * r + 1);
+  let s = 0;
+  for (let i = -r; i <= r; i++) { k[i + r] = Math.exp(-(i * i) / (2 * sigma * sigma)); s += k[i + r]; }
+  for (let i = 0; i < k.length; i++) k[i] /= s;
+  const tmp = new Float32Array(w * h), out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      let a = 0;
+      for (let i = -r; i <= r; i++) { const xx = x + i < 0 ? -(x + i) - 1 : x + i >= w ? 2 * w - (x + i) - 1 : x + i; a += src[row + xx] * k[i + r]; }
+      tmp[row + x] = a;
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let a = 0;
+      for (let i = -r; i <= r; i++) { const yy = y + i < 0 ? -(y + i) - 1 : y + i >= h ? 2 * h - (y + i) - 1 : y + i; a += tmp[yy * w + x] * k[i + r]; }
+      out[y * w + x] = a;
+    }
+  }
+  return out;
+}
+
+// Colour share (r,g,b)/(r+g+b) minus the paper's share: brightness drops out.
+// Returns the light-evened picture (for reading), the colour planes and ink.
+function colourPlanes(px, w, h) {
+  const G = paperGrid(px, w, h);
+  const n = w * h;
+  const d = [new Float32Array(n), new Float32Array(n), new Float32Array(n)];
+  const ink = new Uint8Array(n);
+  const norm = new Uint8ClampedArray(n * 4);
+  const ref = [0, 0, 0];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x, k = i * 4;
+      gridAt(G, x, y, w, h, ref);
+      const r = px[k] + 1, g = px[k + 1] + 1, b = px[k + 2] + 1, s = r + g + b;
+      const rr = ref[0] + 1, rg = ref[1] + 1, rb = ref[2] + 1, rs = rr + rg + rb;
+      d[0][i] = (r / s - rr / rs) * 100; d[1][i] = (g / s - rg / rs) * 100; d[2][i] = (b / s - rb / rs) * 100;
+      ink[i] = s / 3 < (rs / 3) * 0.55 ? 1 : 0;
+      norm[k] = px[k] / Math.max(ref[0], 8) * 240; norm[k + 1] = px[k + 1] / Math.max(ref[1], 8) * 240;
+      norm[k + 2] = px[k + 2] / Math.max(ref[2], 8) * 240; norm[k + 3] = 255;
+    }
+  }
+  const b0 = blurPlane(d[0], w, h, 1.5), b1 = blurPlane(d[1], w, h, 1.5), b2 = blurPlane(d[2], w, h, 1.5);
+  const da = new Float32Array(n), db = new Float32Array(n), chroma = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    da[i] = b0[i] - b1[i];                    // + pink/red, - green
+    db[i] = (b0[i] + b1[i]) / 2 - b2[i];      // + yellow/orange, - blue
+    chroma[i] = Math.hypot(da[i], db[i]);
+  }
+  return { norm, da, db, chroma, ink };
+}
+
+function hueName(deg) {
+  if (deg < 40 || deg >= 320) return "pink";
+  if (deg < 68) return "orange";
+  if (deg < 105) return "yellow";
+  if (deg < 200) return "green";
+  return "blue";
+}
+
+// ---------- 2. lines ----------
+
+function polyfit(xs, ys, deg) {
+  // least squares on x scaled to [-1, 1]
+  const lo = Math.min(...xs), hi = Math.max(...xs), c = (lo + hi) / 2, s = Math.max(1, (hi - lo) / 2);
+  const m = deg + 1, A = Array.from({ length: m }, () => new Float64Array(m + 1));
+  for (let i = 0; i < xs.length; i++) {
+    const t = (xs[i] - c) / s, p = [1];
+    for (let k = 1; k < m; k++) p.push(p[k - 1] * t);
+    for (let r = 0; r < m; r++) { for (let q = 0; q < m; q++) A[r][q] += p[r] * p[q]; A[r][m] += p[r] * ys[i]; }
+  }
+  for (let col = 0; col < m; col++) { // Gauss-Jordan
+    let piv = col;
+    for (let r = col + 1; r < m; r++) if (Math.abs(A[r][col]) > Math.abs(A[piv][col])) piv = r;
+    [A[col], A[piv]] = [A[piv], A[col]];
+    const d = A[col][col] || 1e-9;
+    for (let q = col; q <= m; q++) A[col][q] /= d;
+    for (let r = 0; r < m; r++) if (r !== col) { const f = A[r][col]; for (let q = col; q <= m; q++) A[r][q] -= f * A[col][q]; }
+  }
+  const coef = A.map((row) => row[m]);
+  return (x) => { const t = (x - c) / s; let v = 0, p = 1; for (const k of coef) { v += k * p; p *= t; } return v; };
+}
+
+async function detectLines(S, norm, w, h) {
+  const limit = 1600, sc = Math.min(1, limit / Math.max(w, h));
+  const nh = Math.max(32, Math.round(h * sc / 32) * 32), nw = Math.max(32, Math.round(w * sc / 32) * 32);
+  const src = new OffscreenCanvas(w, h);
+  src.getContext("2d").putImageData(new ImageData(norm, w, h), 0, 0);
+  const cv = new OffscreenCanvas(nw, nh), cx = cv.getContext("2d", { willReadFrequently: true });
+  cx.imageSmoothingQuality = "high";
+  cx.drawImage(src, 0, 0, nw, nh);
+  const p = cx.getImageData(0, 0, nw, nh).data;
+  const t = new Float32Array(3 * nw * nh), mean = [0.485, 0.456, 0.406], std = [0.229, 0.224, 0.225];
+  for (let i = 0; i < nw * nh; i++) for (let c = 0; c < 3; c++) t[c * nw * nh + i] = (p[i * 4 + c] / 255 - mean[c]) / std[c];
+  const out = await S.det.run({ [S.det.inputNames[0]]: new ort.Tensor("float32", t, [1, 3, nh, nw]) });
+  const prob = out[S.det.outputNames[0]].data;
+  // connected regions of prob > 0.3 (8-neighbour union-find)
+  const N = nw * nh, lab = new Int32Array(N).fill(-1), parent = [];
+  const find = (a) => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
+  for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) {
+    const i = y * nw + x;
+    if (prob[i] <= 0.3) continue;
+    let l = -1;
+    for (const [dx, dy] of [[-1, 0], [-1, -1], [0, -1], [1, -1]]) {
+      const xx = x + dx, yy = y + dy;
+      if (xx < 0 || yy < 0 || xx >= nw) continue;
+      const o = lab[yy * nw + xx];
+      if (o < 0) continue;
+      if (l < 0) l = o; else { const a = find(l), b = find(o); if (a !== b) parent[Math.max(a, b)] = Math.min(a, b); }
+    }
+    if (l < 0) { l = parent.length; parent.push(l); }
+    lab[i] = l;
+  }
+  const comps = new Map();
+  for (let i = 0; i < N; i++) {
+    if (lab[i] < 0) continue;
+    const r = find(lab[i]); lab[i] = r;
+    const x = i % nw, y = (i / nw) | 0;
+    let c = comps.get(r);
+    if (!c) { c = { x0: x, x1: x, y0: y, y1: y, area: 0, ps: 0 }; comps.set(r, c); }
+    c.x0 = Math.min(c.x0, x); c.x1 = Math.max(c.x1, x); c.y0 = Math.min(c.y0, y); c.y1 = Math.max(c.y1, y);
+    c.area++; c.ps += prob[i];
+  }
+  const sx = w / nw, sy = h / nh, strips = [];
+  for (const [id, c] of comps) {
+    const bw = (c.x1 - c.x0 + 1) * sx, bh = (c.y1 - c.y0 + 1) * sy;
+    if (bw < 10 || bh < 4 || c.area * sx * sy < 40 || c.ps / c.area < 0.6) continue;
+    const xs = [], mids = [], th = [];
+    for (let x = c.x0; x <= c.x1; x++) {
+      let top = -1, bot = -1;
+      for (let y = c.y0; y <= c.y1; y++) if (lab[y * nw + x] === id) { if (top < 0) top = y; bot = y; }
+      if (top < 0) continue;
+      xs.push((x + 0.5) * sx - 0.5); mids.push(((top + bot) / 2 + 0.5) * sy - 0.5); th.push((bot - top + 1) * sy);
+    }
+    const thick = median(th);
+    if (bw < thick * 0.8) continue;
+    const f = polyfit(xs, mids, bw > thick * 12 ? 3 : 1);
+    const half = thick * 0.5 * 1.9 + 2, pad = Math.floor(thick * 0.6);
+    const xa = Math.max(0, Math.round(c.x0 * sx) - pad), xb = Math.min(w, Math.round((c.x1 + 1) * sx) + pad);
+    strips.push({ f, half, x0: xa, x1: xb, y: f((xa + xb) / 2), h: 2 * half });
+  }
+  return strips;
+}
+
+// ---------- 3. letters ----------
+
+function sampleStrip(norm, w, h, st, outW, outH) {
+  const out = new Float32Array(3 * outW * outH), Ws = st.x1 - st.x0, H = 2 * st.half;
+  for (let u = 0; u < outW; u++) {
+    const x = Math.min(w - 1, Math.max(0, st.x0 + (u + 0.5) * Ws / outW - 0.5)), yc = st.f(x) - st.half;
+    const x0 = Math.floor(x), ax = x - x0, x1 = Math.min(w - 1, x0 + 1);
+    for (let v = 0; v < outH; v++) {
+      const y = Math.min(h - 1, Math.max(0, yc + (v + 0.5) * H / outH - 0.5));
+      const y0 = Math.floor(y), ay = y - y0, y1 = Math.min(h - 1, y0 + 1);
+      for (let c = 0; c < 3; c++) {
+        const val = (norm[(y0 * w + x0) * 4 + c] * (1 - ax) + norm[(y0 * w + x1) * 4 + c] * ax) * (1 - ay)
+          + (norm[(y1 * w + x0) * 4 + c] * (1 - ax) + norm[(y1 * w + x1) * 4 + c] * ax) * ay;
+        out[c * outW * outH + v * outW + u] = (val / 255 - 0.5) / 0.5;
+      }
+    }
+  }
+  return out;
+}
+
+async function readStrip(S, norm, w, h, st) {
+  const Ws = st.x1 - st.x0, H = 2 * st.half;
+  if (H > Ws * 1.5 || Ws < 8) return null;
+  const nw = Math.max(16, Math.min(Math.ceil(48 * Ws / H), 3200));
+  const data = sampleStrip(norm, w, h, st, nw, 48);
+  const out = await S.rec.run({ [S.rec.inputNames[0]]: new ort.Tensor("float32", data, [1, 3, 48, nw]) });
+  const o = out[S.rec.outputNames[0]], [, T, C] = o.dims, a = o.data;
+  // softmax if the model gives raw scores
+  let sum0 = 0, neg = false;
+  for (let c = 0; c < C; c++) { sum0 += a[c]; if (a[c] < 0) neg = true; }
+  const soft = neg || Math.abs(sum0 - 1) > 0.01;
+  const res = [];
+  let prev = 0;
+  for (let t = 0; t < T; t++) {
+    let best = 0, bv = -Infinity;
+    for (let c = 0; c < C; c++) { const v = a[t * C + c]; if (v > bv) { bv = v; best = c; } }
+    let conf = bv;
+    if (soft) { let s = 0; for (let c = 0; c < C; c++) s += Math.exp(a[t * C + c] - bv); conf = 1 / s; }
+    if (best !== 0 && best !== prev && best < S.chars.length) res.push({ ch: S.chars[best], x: (t + 0.5) / T * Ws, conf });
+    else if (best === prev && best !== 0 && res.length) res[res.length - 1].conf = Math.max(res[res.length - 1].conf, conf);
+    prev = best;
+  }
+  return res;
+}
+
+// For each letter: the colour strength of the paper (not ink) in its cell.
+function letterCells(P, w, h, st, seq) {
+  const Ws = st.x1 - st.x0, H = Math.round(2 * st.half), xs = seq.map((c) => c.x);
+  return seq.map((c, i) => {
+    let a = i ? (xs[i - 1] + c.x) / 2 : Math.max(0, xs.length > 1 ? c.x - (xs[1] - c.x) / 2 : c.x - 8);
+    let z = i + 1 < xs.length ? (c.x + xs[i + 1]) / 2 : Math.min(Ws, i ? c.x + (c.x - xs[i - 1]) / 2 : c.x + 8);
+    a = Math.max(0, Math.floor(a)); z = Math.min(Ws, Math.max(Math.floor(z), a + 1));
+    const px = [], ha = [], hb = [];
+    for (let u = a; u < z; u++) {
+      const x = Math.min(w - 1, Math.max(0, Math.round(st.x0 + u))), yc = st.f(st.x0 + u) - st.half;
+      for (let v = 0; v < H; v++) {
+        const y = Math.min(h - 1, Math.max(0, Math.round(yc + v)));
+        const i2 = y * w + x;
+        if (P.ink[i2]) continue;
+        px.push(P.chroma[i2]); ha.push(P.da[i2]); hb.push(P.db[i2]);
+      }
+    }
+    return { ...c, a, z, px: Float32Array.from(px), ha: Float32Array.from(ha), hb: Float32Array.from(hb), hl: 0, hue: null };
+  });
+}
+
+function otsu(vals, bins = 128) {
+  let lo = Infinity, hi = -Infinity;
+  for (const v of vals) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  if (!(hi > lo)) return lo;
+  const hist = new Float64Array(bins), step = (hi - lo) / bins;
+  for (const v of vals) hist[Math.min(bins - 1, Math.floor((v - lo) / step))]++;
+  const tot = vals.length, centre = (k) => lo + (k + 0.5) * step;
+  let best = -1, t = lo;
+  for (let k = 1; k < bins; k++) {
+    let w0 = 0, m0 = 0;
+    for (let q = 0; q < k; q++) { w0 += hist[q]; m0 += hist[q] * centre(q); }
+    const w1 = tot - w0;
+    if (!w0 || !w1) continue;
+    let m1 = 0;
+    for (let q = k; q < bins; q++) m1 += hist[q] * centre(q);
+    const bv = (w0 / tot) * (w1 / tot) * (m0 / w0 - m1 / w1) ** 2;
+    if (bv > best) { best = bv; t = lo + k * step; }
+  }
+  return t;
+}
+
+// Colour strength along a line, in pieces about one letter-pair wide
+// (paper pixels only), used to set the photo's threshold before reading.
+function stripPieces(P, w, h, st) {
+  const cw = Math.max(4, Math.round(st.half)), H = Math.round(2 * st.half), out = [];
+  for (let a = st.x0; a < st.x1; a += cw) {
+    const v = [];
+    for (let x = a; x < Math.min(st.x1, a + cw); x += 2) {
+      const xi = Math.min(w - 1, Math.max(0, x)), yc = st.f(x) - st.half;
+      for (let y = 0; y < H; y += 2) {
+        const yi = Math.min(h - 1, Math.max(0, Math.round(yc + y))), i = yi * w + xi;
+        if (!P.ink[i]) v.push(P.chroma[i]);
+      }
+    }
+    if (v.length >= 4) out.push(median(v));
+  }
+  return out;
+}
+
+// The photo's own split between paper and highlighter (Otsu), never below 1.2.
+function photoThreshold(pieces) {
+  const vals = pieces.flat();
+  if (vals.length < 20) return 1.2;
+  const sorted = Float64Array.from(vals).sort(), p99 = sorted[Math.floor((sorted.length - 1) * 0.99)];
+  return Math.max(1.2, otsu(vals.map((v) => Math.min(v, p99))));
+}
+
+// Each letter's share of highlighter, at the photo's threshold.
+function relabel(lines, t) {
+  for (const l of lines) for (const c of l.chars) {
+    let on = 0, sa = 0, sb = 0;
+    for (let i = 0; i < c.px.length; i++) if (c.px[i] > t) { on++; sa += c.ha[i]; sb += c.hb[i]; }
+    c.hl = c.px.length ? on / c.px.length : 0;
+    c.hue = on ? [sa / on, sb / on] : null;
+  }
+  return t;
+}
+
+// ---------- 4. words and passages ----------
+
+function wordsOf(line) {
+  const ws = [];
+  let cur = [];
+  const all = [...line.chars, { ch: " ", hl: 0, hue: null, conf: 1 }];
+  all.forEach((c, i) => {
+    if (c.ch === " ") { if (cur.length) ws.push(cur); cur = []; return; }
+    // "kontrollmakten.Med": a sentence end the reader glued to the next word
+    if (cur.length >= 2 && /[.;:!?]/.test(all[i - 1].ch) && /\p{Lu}/u.test(c.ch) && /\p{Ll}/u.test(all[i - 2].ch)) { ws.push(cur); cur = []; }
+    cur.push(c);
+  });
+  const split = [];
+  for (const w of ws) {
+    const lit = w.map((c) => c.hl >= 0.3);
+    let cut = 0;
+    for (let k = 3; k < w.length - 2; k++) {
+      const after = lit.slice(k), before = lit.slice(0, k);
+      if ((after.every(Boolean) && !before.some(Boolean)) || (before.every(Boolean) && !after.some(Boolean))) { cut = k; break; }
+    }
+    if (cut) split.push(w.slice(0, cut), w.slice(cut)); else split.push(w);
+  }
+  return split.map((w) => {
+    const hs = w.filter((c) => c.hl >= 0.3 && c.hue);
+    let colour = null;
+    if (hs.length) {
+      const a = hs.reduce((s, c) => s + c.hue[0], 0) / hs.length, b = hs.reduce((s, c) => s + c.hue[1], 0) / hs.length;
+      colour = hueName(((Math.atan2(b, a) * 180) / Math.PI + 360) % 360);
+    }
+    return {
+      text: w.map((c) => c.ch).join(""), share: w.reduce((s, c) => s + c.hl, 0) / w.length, colour,
+      conf: Math.min(...w.map((c) => c.conf)), x0: w[0].a, x1: w[w.length - 1].z, line,
+    };
+  });
+}
+
+function decide(ws, carry, hi = 0.5, lo = 0.22) {
+  const on = ws.map((w) => w.share >= hi);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    ws.forEach((w, i) => {
+      if (on[i] || w.share < lo) return;
+      if ((i > 0 && on[i - 1]) || (i + 1 < ws.length && on[i + 1]) || (i === 0 && carry)) on[i] = changed = true;
+    });
+  }
+  ws.forEach((w, i) => { w.on = on[i]; });
+  return ws;
+}
+
+function tidy(t) {
+  return t
+    .replace(/(^|\s)\d{1,2}(?=[a-zåäö])/g, "$1")           // footnote mark glued to the next word
+    .replace(/(?<=[a-zåäö.,])\d{1,2}(?=\s|$)/g, "")         // footnote mark after a word
+    .replace(/[ōõ]/g, "ö").replace(/[āã]/g, "ä").replace(/[ŌÕ]/g, "Ö").replace(/[ĀÃ]/g, "Ä") // Swedish print has no ō, ā
+    .replace(/\s+/g, " ").trim();
+}
+
+function assemble(lines) {
+  lines = [...lines].sort((a, b) => a.y - b.y || a.x0 - b.x0);
+  const long = lines.filter((l) => l.x1 - l.x0 > 15 * l.h);
+  if (long.length) {
+    const pct = (arr, q) => { const s = Float64Array.from(arr).sort(); return s[Math.floor((s.length - 1) * q)]; };
+    const L0 = pct(long.map((l) => l.x0), 0.1), R0 = pct(long.map((l) => l.x1), 0.9), slack = 0.03 * (R0 - L0);
+    lines = lines.filter((l) => l.x0 >= L0 - slack && l.x1 <= R0 + slack);
+  }
+  const medH = median(lines.map((l) => l.h)) || 10;
+  const rows = [];
+  for (const l of lines) {
+    const last = rows[rows.length - 1];
+    if (last && Math.abs(last[last.length - 1].y - l.y) < medH * 0.45) last.push(l); else rows.push([l]);
+  }
+  const passages = [];
+  let cur = null;
+  for (const row of rows) {
+    row.sort((a, b) => a.x0 - b.x0);
+    const ws = decide(row.flatMap(wordsOf), !!(cur && cur.open));
+    ws.forEach((w, i) => {
+      if (!w.on) return;
+      const nb = [i - 1, i + 1].filter((j) => j >= 0 && j < ws.length && ws[j].on).map((j) => ws[j].colour);
+      if (nb.length === 2 && nb[0] === nb[1] && w.colour !== nb[0]) w.colour = nb[0];
+    });
+    ws.forEach((w, i) => {
+      if (w.on) {
+        if (cur && cur.colour === w.colour && (cur.open || (i > 0 && ws[i - 1].on))) {
+          if (cur.text.endsWith("-") && cur.open && i === 0) cur.text = cur.text.slice(0, -1) + w.text;
+          else cur.text += " " + w.text;
+          cur.words.push(w);
+        } else {
+          cur = { text: w.text, colour: w.colour, open: false, words: [w] };
+          passages.push(cur);
+        }
+        cur.open = false;
+      } else if (cur) cur = null;
+    });
+    if (cur) cur.open = ws.length > 0 && ws[ws.length - 1].on;
+  }
+  return passages;
+}
+
+// ---------- the whole page ----------
+
+export async function readCanvasNew(ctx, w0, h0, { onProgress } = {}) {
+  const say = (stage, progress = null) => onProgress && onProgress({ stage, progress });
+  const S = await loadReader(say);
+  say("Reading", 0);
+  // scale to the size the models were tested at
+  const s = Math.min(1, LONG_SIDE / Math.max(w0, h0)), w = Math.round(w0 * s), h = Math.round(h0 * s);
+  let px;
+  if (s < 1) {
+    const cv = new OffscreenCanvas(w, h), cx = cv.getContext("2d", { willReadFrequently: true });
+    cx.imageSmoothingQuality = "high";
+    cx.drawImage(ctx.canvas, 0, 0, w0, h0, 0, 0, w, h);
+    px = cx.getImageData(0, 0, w, h).data;
+  } else px = ctx.getImageData(0, 0, w, h).data;
+
+  const T0 = performance.now(), tm = {};
+  const P = colourPlanes(px, w, h);
+  tm.colour = performance.now() - T0;
+  say("Reading", 0.1);
+  const strips = await detectLines(S, P.norm, w, h);
+  tm.detect = performance.now() - T0 - tm.colour;
+  // Only lines with some highlighter are read, plus the top and bottom lines
+  // (page number). The threshold is set from every line on the page.
+  const pieces = strips.map((st) => stripPieces(P, w, h, st));
+  const t = photoThreshold(pieces);
+  const byY = strips.map((st, i) => i).sort((a, b) => strips[a].y - strips[b].y);
+  const edge = new Set([...byY.slice(0, 3), ...byY.slice(-2)]);
+  const todo = strips.map((st, i) => i).filter((i) => edge.has(i) || pieces[i].some((v) => v > t));
+  const lines = [];
+  for (let n = 0; n < todo.length; n++) {
+    const st = strips[todo[n]];
+    const seq = await readStrip(S, P.norm, w, h, st);
+    say("Reading", 0.15 + 0.8 * (n + 1) / todo.length);
+    if (!seq || !seq.length) continue;
+    lines.push({ ...st, chars: letterCells(P, w, h, st, seq), text: seq.map((c) => c.ch).join("") });
+  }
+  tm.read = performance.now() - T0 - tm.colour - tm.detect;
+  relabel(lines, t);
+  const ps = assemble(lines);
+
+  // unsure words: the reader was not sure of at least one letter
+  const pics = new Map();
+  const picOf = async (line) => {
+    if (!pics.has(line)) {
+      const Ws = line.x1 - line.x0, H = Math.max(8, Math.round(2 * line.half));
+      const img = new ImageData(Ws, H);
+      for (let u = 0; u < Ws; u++) {
+        const x = Math.min(w - 1, Math.max(0, Math.round(line.x0 + u))), yc = line.f(line.x0 + u) - line.half;
+        for (let v = 0; v < H; v++) {
+          const y = Math.min(h - 1, Math.max(0, Math.round(yc + v))), k = (y * w + x) * 4, o = (v * Ws + u) * 4;
+          img.data[o] = px[k]; img.data[o + 1] = px[k + 1]; img.data[o + 2] = px[k + 2]; img.data[o + 3] = 255;
+        }
+      }
+      const cv = new OffscreenCanvas(Ws, H);
+      cv.getContext("2d").putImageData(img, 0, 0);
+      pics.set(line, await cv.convertToBlob({ type: "image/jpeg", quality: 0.85 }));
+    }
+    return pics.get(line);
+  };
+  const passages = [];
+  for (const p of ps) {
+    const unsure = p.words.filter((x) => x.conf < 0.6 && x.text.replace(/[^\p{L}]/gu, "").length > 1);
+    const unsureAt = [];
+    for (const u of unsure) unsureAt.push({ text: u.text, options: [], picture: await picOf(u.line), x0: u.x0, x1: u.x1 });
+    passages.push({
+      text: tidy(p.text), html: null, colour: p.colour || "yellow",
+      uncertain: unsure.map((u) => u.text), unsureAt, isHeading: 0, heading: null,
+    });
+  }
+  const page = findPageNumber(lines.map((l) => ({ text: l.text, mid: l.y / s, conf: 90 })), h0);
+  tm.total = performance.now() - T0;
+  return { page, passages, engine: "new", timings: tm, lines: lines.length, threshold: t };
+}
+
+export async function readPhotoNew(blob, opts = {}) {
+  opts.onProgress && opts.onProgress({ stage: "Opening photo" });
+  const { ctx, w, h } = await toCanvas(blob);
+  return readCanvasNew(ctx, w, h, opts);
+}
