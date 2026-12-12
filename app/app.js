@@ -10,7 +10,8 @@
 
 import { readPhoto, readCanvas } from "../extension/src/photo.js";
 import { formatCitation, hasSource } from "../extension/src/citation.js";
-import { blocks, buildDoc } from "./notes.js";
+import { blocks, buildDoc, buildParas } from "./notes.js";
+import * as gdocs from "./gdocs.js";
 import { startCamera } from "./camera.js";
 import { barInFrame, readLine, appendLine } from "./line.js";
 
@@ -76,6 +77,7 @@ function renderScanBar() {
 }
 
 function renderQueue() {
+  keepSession();
   const done = session.filter((p) => p.state === "done" && p.kind !== "lines").length;
   const rows = session.filter((p) => p.kind === "lines").reduce((n, p) => n + p.ids.length, 0);
   const waiting = session.filter((p) => p.state === "reading" || p.state === "waiting").length;
@@ -141,8 +143,11 @@ async function initCamera() {
 // is open; the pictures are not stored).
 const unsureAt = new Map();
 
-// One entry per page in this session: { id, state, page, ids, error }
+// One entry per page in this session: { id, state, page, ids, error }.
+// Kept for the tab's life, so a trip to Google's sign-in page loses nothing.
 let session = [];
+try { session = JSON.parse(sessionStorage.getItem("marqit-session") || "[]").filter((p) => p.state === "done"); } catch { session = []; }
+const keepSession = () => sessionStorage.setItem("marqit-session", JSON.stringify(session.filter((p) => p.state === "done")));
 
 function enqueue(run) {
   const entry = { id: uid(), state: "waiting", page: "", ids: [], book: db.activeBook };
@@ -170,6 +175,7 @@ async function pump() {
     }));
     keepPage(job.entry, r);
     job.entry.state = "done";
+    autoSend();
   } catch (e) {
     console.error(e);
     job.entry.state = "failed";
@@ -286,6 +292,7 @@ function commitRow() {
   db.captures.push(c);
   entry.ids.push(c.id);
   save();
+  autoSend();
   row = ""; rowColour = null;
   $("lineText").textContent = "";
   $("lineRow").hidden = true;
@@ -464,6 +471,70 @@ async function openFix(c, word, after) {
   $("fix").hidden = false;
 }
 
+// ---------- Google Doc ----------
+//
+// With a document chosen, each page (or row) goes to the end of it as soon
+// as it is read: citation once per book, the page, headings, Key terms and
+// passages. Passages already sent are not sent again.
+
+function gdocOn() { return gdocs.ready() && db.gdoc && db.gdoc.id; }
+
+function autoSend() { if (gdocOn() && db.gdoc.auto !== false) sendToDoc(); }
+
+let sending = false;
+async function sendToDoc(fromTap = false) {
+  if (!gdocOn() || sending) return;
+  const caps = db.captures.filter((c) => !c.sent && c.at >= (db.gdoc.since || 0));
+  if (!caps.length) { if (fromTap) $("toast").textContent = "Everything is already in your doc."; return; }
+  if (!gdocs.token()) {
+    if (fromTap) { save(); gdocs.signIn(); return; }
+    $("sendDoc").hidden = false;
+    $("sendDoc").textContent = "Sign in to send";
+    return;
+  }
+  sending = true;
+  try {
+    db.gdoc.cited = db.gdoc.cited || {};
+    const books = [...new Set(caps.map((c) => c.bookId))];
+    const paras = [];
+    for (const b of books) {
+      const list = caps.filter((c) => c.bookId === b);
+      paras.push(...buildParas(list, (id) => citeOf(db.books.find((x) => x.id === id)), db.layout, { withCitation: !db.gdoc.cited[b] }));
+    }
+    await gdocs.append(db.gdoc.id, paras);
+    for (const b of books) db.gdoc.cited[b] = true;
+    for (const c of caps) c.sent = true;
+    save();
+    $("sendDoc").textContent = "Send to Doc";
+    $("toast").textContent = `Sent to ${db.gdoc.title || "your doc"}.`;
+    setTimeout(() => { $("toast").textContent = ""; }, 3500);
+  } catch (e) {
+    console.error(e);
+    if (e.signin) { $("sendDoc").textContent = "Sign in to send"; }
+    else $("toast").textContent = e.status === 404 || e.status === 403
+      ? "Couldn’t open that Google Doc. Check the link under Book."
+      : "Couldn’t send to Google Docs. Tap Send to Doc to try again.";
+  } finally { sending = false; }
+}
+
+function renderGdoc() {
+  const box = $("gdocState");
+  if (!gdocs.ready()) {
+    box.textContent = "Needs a one-time Google setup before it can be switched on.";
+    $("gdocConnect").disabled = true; $("gdocLink").disabled = true; $("gdocAuto").disabled = true;
+    return;
+  }
+  const g = db.gdoc || {};
+  $("gdocLink").value = g.link || "";
+  $("gdocAuto").checked = g.auto !== false;
+  const signed = !!gdocs.token();
+  box.textContent = g.id
+    ? `Writing into ${g.title ? `“${g.title}”` : "your doc"}${signed ? "." : ". Sign in once per session to send."}`
+    : "Paste the link to the Google Doc your notes should go into.";
+  $("gdocConnect").textContent = signed ? "Signed in to Google" : "Connect Google";
+  $("gdocConnect").disabled = signed;
+}
+
 // ---------- copying ----------
 
 function buildCopy(caps) {
@@ -528,6 +599,7 @@ function renderNotes() {
 // ---------- book ----------
 
 function renderBook() {
+  renderGdoc();
   const b = activeBook();
   const f = $("bookForm");
   for (const k of ["title", "authors", "year", "edition", "publisher"]) f.elements[k].value = b ? b[k] || "" : "";
@@ -574,6 +646,17 @@ function onBookInput() {
 $("shutter").addEventListener("click", captureFromCamera);
 $("lineBtn").addEventListener("click", () => { if (mode === "line") commitRow(); setMode(mode === "line" ? "page" : "line"); });
 $("newRow").addEventListener("click", commitRow);
+$("sendDoc").addEventListener("click", () => sendToDoc(true));
+$("gdocLink").addEventListener("change", async (e) => {
+  const id = gdocs.docId(e.target.value);
+  if (!id) { $("gdocState").textContent = "That doesn’t look like a Google Doc link."; return; }
+  db.gdoc = { ...(db.gdoc || {}), link: e.target.value.trim(), id, since: Date.now(), cited: {} };
+  save();
+  if (gdocs.token()) { try { db.gdoc.title = await gdocs.docTitle(id); save(); } catch { /* shown on send */ } }
+  renderGdoc();
+});
+$("gdocAuto").addEventListener("change", (e) => { db.gdoc = { ...(db.gdoc || {}), auto: e.target.checked }; save(); });
+$("gdocConnect").addEventListener("click", () => { save(); gdocs.signIn(); });
 $("autoBtn").setAttribute("aria-pressed", String(auto));
 $("autoBtn").addEventListener("click", () => {
   auto = !auto;
@@ -661,6 +744,13 @@ if ("serviceWorker" in navigator && location.protocol === "https:") {
     location.reload();
   });
 }
+
+// Back from Google's sign-in: send what is waiting.
+if (gdocs.takeTokenFromUrl() && gdocOn()) {
+  gdocs.docTitle(db.gdoc.id).then((t) => { db.gdoc.title = t; save(); }).catch(() => {});
+  sendToDoc();
+}
+$("sendDoc").hidden = !gdocOn();
 
 renderScanBar();
 setMode(mode);

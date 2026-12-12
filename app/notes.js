@@ -98,3 +98,42 @@ export function buildDoc(caps, citeFor, layout) {
   }
   return { text: text.join("\n"), html: html.join("").replace(/<\/ul><ul>/g, "") };
 }
+
+// The same notes as paragraphs for the Google Docs API (see gdocs.js):
+// [{ text, style, bullet, bold: [[a, b]], italic: [[a, b]] }]
+export function buildParas(caps, citeFor, layout, { withCitation = true } = {}) {
+  const byBook = new Map();
+  for (const c of caps) {
+    if (!byBook.has(c.bookId)) byBook.set(c.bookId, []);
+    byBook.get(c.bookId).push(c);
+  }
+  const out = [];
+  for (const [bookId, list] of byBook) {
+    const cite = withCitation ? citeFor(bookId) : null;
+    if (cite) {
+      let text = "", italic = [];
+      for (const p of cite.parts || [{ t: cite.text }]) {
+        if (p.i) italic.push([text.length, text.length + p.t.length]);
+        text += p.t;
+      }
+      out.push({ text, italic });
+    }
+    let page = null;
+    for (const b of blocks(list)) {
+      if (b.page !== page) {
+        page = b.page;
+        if (page) { const t = `p. ${page}`; out.push({ text: t, italic: [[0, t.length]] }); }
+      }
+      if (b.kind === "heading") {
+        out.push({ text: b.text, style: b.level === 3 ? "HEADING_3" : "HEADING_2" });
+      } else if (b.kind === "terms") {
+        const label = "Key terms: ";
+        out.push({ text: label + b.caps.map((c) => bare(c.text)).join("; "), bold: [[0, label.length - 1]], bullet: layout === "bullets" });
+      } else {
+        const c = b.caps[0];
+        out.push({ text: c.text, bullet: layout === "bullets" && c.text.split(/\s+/).length <= 60 });
+      }
+    }
+  }
+  return out;
+}

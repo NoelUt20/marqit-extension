@@ -55,6 +55,13 @@ A web app for the iPhone (or any phone) that reads highlighted passages straight
 
 **Photos** picks one or more photos from the camera roll instead (each is one page). For the sharpest result in small print, a photo from the Camera app beats the live view.
 
+**Straight into a Google Doc.** Under **Book → Google Doc**, paste the link to your notes document and tap **Connect Google**. Every page (and every row in line mode) then goes to the end of that document as soon as it is read: the citation once per book, the page, the book's headings, Key terms and passages. Nothing passes through any server of ours; the phone talks to Google directly. One-time setup (needed once, by the owner of the copy of marqit):
+1. [console.cloud.google.com](https://console.cloud.google.com) → new project "marqit".
+2. APIs & Services → Library → **Google Docs API** → Enable.
+3. OAuth consent screen → External → app name marqit → add your own Gmail as a test user.
+4. Credentials → Create credentials → OAuth client ID → Web application. Authorized JavaScript origins: `https://noelut20.github.io`. Authorized redirect URIs: `https://noelut20.github.io/marqit-extension/app/`.
+5. Put the Client ID in `app/gdocs.js` (`CLIENT_ID`).
+
 How it reads a page: the light is evened out so warm or dim light doesn't hide a highlight; each highlighted line is traced along its curve and read on its own, twice (as photographed, and with pen lines painted out), keeping the surer reading word by word; words the reader is unsure of are mended only from words read confidently elsewhere on the same page (never invented, and endings are never changed); words split by a hyphen are joined; and the page number is read from the running head.
 
 ## What is real and what is simulated

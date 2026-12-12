@@ -21,7 +21,7 @@
     <canvas id="overlay"></canvas>
     <img id="still" alt="" hidden>
     <header class="bar top">
-      <span class="wordmark">marqit <small id="version" class="version">0.5</small></span>
+      <span class="wordmark">marqit <small id="version" class="version">0.6</small></span>
       <span class="tools">
         <button id="lineBtn" class="plain chip" aria-pressed="false">Line</button>
         <button id="autoBtn" class="plain chip" aria-pressed="true">Auto</button>
@@ -65,6 +65,7 @@
       </div>
       <div class="row">
         <button id="copyPage" class="btn primary">Copy notes</button>
+        <button id="sendDoc" class="btn" hidden>Send to Doc</button>
         <button id="sharePage" class="btn">Share</button>
       </div>
       <p id="toast" class="toast" aria-live="polite"></p>
@@ -107,6 +108,13 @@
         </label>
         <p class="preview serif" id="bookPreview"></p>
       </form>
+      <h3 class="list-head">Google Doc</h3>
+      <div id="gdocBox" class="form">
+        <p id="gdocState" class="small muted"></p>
+        <label>Link to your document<input id="gdocLink" placeholder="https://docs.google.com/document/d/…" autocomplete="off"></label>
+        <label class="check"><input id="gdocAuto" type="checkbox" checked> Send each page as soon as it is read</label>
+        <button id="gdocConnect" class="btn">Connect Google</button>
+      </div>
       <h3 class="list-head">Your books</h3>
       <ul id="bookList" class="books"></ul>
       <p class="muted small">Everything stays on this phone. Nothing is uploaded.</p>
