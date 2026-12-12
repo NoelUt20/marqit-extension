@@ -13,8 +13,10 @@ const KEY = "marqit-gdoc";
 
 export const ready = () => !!CLIENT_ID;
 
-function store() { try { return JSON.parse(sessionStorage.getItem(KEY) || "{}"); } catch { return {}; } }
-function keep(v) { sessionStorage.setItem(KEY, JSON.stringify(v)); }
+// Kept until it runs out (about an hour), also when the app is closed and
+// opened again from the home screen.
+function store() { try { return JSON.parse(localStorage.getItem(KEY) || sessionStorage.getItem(KEY) || "{}"); } catch { return {}; } }
+function keep(v) { localStorage.setItem(KEY, JSON.stringify(v)); }
 
 // The document's id from a link (…/document/d/<id>/edit) or a bare id.
 export function docId(link) {

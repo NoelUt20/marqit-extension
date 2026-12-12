@@ -1,7 +1,7 @@
 // Keeps marqit working offline. The newest version always wins: every file
 // is fetched fresh when there is a connection (bypassing the browser's own
 // cache), and the stored copy is used only when offline.
-const VERSION = "0.9.5";
+const VERSION = "0.9.6";
 const CACHE = `marqit-app-${VERSION}`;
 // The readers' big files (language data, the new reader's models and engine)
 // never change under the same name: kept across versions, stored copy first.

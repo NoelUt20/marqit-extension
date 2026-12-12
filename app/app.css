@@ -366,3 +366,9 @@ button:active, .btn:active { transform: scale(.95); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
 }
+
+/* the Google Doc line on the camera screen */
+.docnote { position: absolute; z-index: 3; left: 50%; transform: translateX(-50%); bottom: calc(var(--safe-bottom) + 130px);
+  margin: 0; max-width: 88vw; padding: 7px 12px; border-radius: 999px; background: #0a0a0ab3; color: #f5f5f5;
+  -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); font-size: 13px; text-align: center; animation: rise .3s ease; }
+.docnote.bad { background: #f2c230; color: #0a0a0a; }

@@ -123,28 +123,43 @@ let shotBands = []; // where the highlights were in the last picture taken
 
 // Is the camera now on other highlights than in the last picture? Moving
 // from page 50 to the facing page 51 hardly changes the blurred picture,
-// but the highlighted lines are in other places (or there are others).
-function otherView(bands) {
-  if (!bands || !bands.length || !shotBands.length) return false;
+// but the highlighted lines move away. The lines are followed from one
+// look to the next (small shifts only: lines of text repeat, so a big shift
+// would always line some of them up), and the shifts are added up. Gone
+// more than a third of the view sideways or up/down: another page.
+// Returns "same", "far" (followed there) or "other" (lost track).
+let shotOff = { x: 0, y: 0 };
+function otherView(bands, grid) {
+  if (!bands || !bands.length || !shotBands.length || !grid) return "same";
   const overlap = (a, b) => {
     const w = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), h = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
     if (w <= 0 || h <= -1) return 0;
     return w / Math.max(a.x1 - a.x0, b.x1 - b.x0);
   };
-  // The hand drifts: try lining the two up by each pair of long lines first.
-  const wide = (l) => [...l].sort((a, b) => (b.x1 - b.x0) - (a.x1 - a.x0)).slice(0, 4);
+  const lim = { x: grid.w * 0.15, y: grid.h * 0.12 };
+  const wide = (l) => [...l].sort((a, b) => (b.x1 - b.x0) - (a.x1 - a.x0)).slice(0, 5);
   const shifts = [{ dx: 0, dy: 0 }];
-  for (const b of wide(bands)) for (const o of wide(shotBands)) shifts.push({ dx: o.x0 - b.x0, dy: o.y0 - b.y0 });
+  for (const b of wide(bands)) for (const o of wide(shotBands)) {
+    for (const dx of [o.x0 - b.x0, o.x1 - b.x1]) {
+      const dy = o.y0 - b.y0;
+      if (Math.abs(dx) <= lim.x && Math.abs(dy) <= lim.y) shifts.push({ dx, dy });
+    }
+  }
+  let best = null;
   for (const { dx, dy } of shifts) {
     const moved = bands.map((b) => ({ x0: b.x0 + dx, x1: b.x1 + dx, y0: b.y0 + dy - 2, y1: b.y1 + dy + 2 }));
     const near = moved.filter((b) => shotBands.some((o) => overlap(b, o) > 0.5)).length;
     const was = shotBands.filter((o) => moved.some((b) => overlap(b, o) > 0.5)).length;
-    const same = dx === 0 && dy === 0
-      ? near / bands.length >= 0.5 || was / shotBands.length >= 0.5
-      : near >= 2 && near / bands.length >= 0.5 && was / shotBands.length >= 0.5;
-    if (same) return false;   // the same highlights
+    const score = Math.min(near / bands.length, was / shotBands.length);
+    // most of what is seen now was there before, and most of what was there is still seen
+    // (when lines leave or enter at the edge while moving, the smaller share counts less)
+    const ok = (near >= 2 || bands.length === 1) && near / bands.length >= 0.5 && was / shotBands.length >= 0.35;
+    if (ok && (!best || score > best.score || (score === best.score && Math.abs(dx) + Math.abs(dy) < Math.abs(best.dx) + Math.abs(best.dy)))) best = { dx, dy, score };
   }
-  return true;
+  if (!best) return "other";
+  shotOff.x += best.dx; shotOff.y += best.dy;
+  shotBands = bands.slice();
+  return Math.abs(shotOff.x) > grid.w * 0.33 || Math.abs(shotOff.y) > grid.h * 0.33 ? "far" : "same";
 }
 let readySince = 0;
 
@@ -158,7 +173,11 @@ function onLiveState(s) {
   // Re-armed once the picture has changed enough since the last capture
   // (the page turned), counting all small movements together.
   moved += s.motion;
-  if (moved > 60 || !s.highlights || (!armed && s.steady && otherView(s.bands))) armed = true;
+  if (!armed) {
+    const ov = otherView(s.bands, s.grid);
+    if (ov === "far" || (ov === "other" && s.steady)) armed = true;
+  }
+  if (moved > 60 || !s.highlights) armed = true;
   const lines = s.bands ? s.bands.length : 0;
   const found = `${lines} highlighted line${lines === 1 ? "" : "s"}`;
   if (s.dark) setHint("Too dark. Tap the flash, or more light");
@@ -305,6 +324,7 @@ async function captureFromCamera() {
   if (mode === "line") return captureLine();
   armed = false;
   shotBands = lastState && lastState.bands ? lastState.bands.slice() : [];
+  shotOff = { x: 0, y: 0 };
   $("shutter").disabled = true;
   const shot = await camera.capture();
   $("shutter").disabled = false;
@@ -621,6 +641,18 @@ async function openFix(c, word, after) {
 // as it is read: citation once per book, the page, headings, Key terms and
 // passages. Passages already sent are not sent again.
 
+// A short line on the camera screen, so you see the doc being written to
+// without opening the notes.
+let noteTimer = 0;
+function docNote(text, bad = false) {
+  const el = $("docNote");
+  el.textContent = text;
+  el.classList.toggle("bad", bad);
+  el.hidden = false;
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => { el.hidden = true; }, bad ? 8000 : 3000);
+}
+
 function gdocOn() { return gdocs.ready() && db.gdoc && db.gdoc.id; }
 
 function autoSend() { if (gdocOn() && db.gdoc.auto !== false) sendToDoc(); }
@@ -628,15 +660,20 @@ function autoSend() { if (gdocOn() && db.gdoc.auto !== false) sendToDoc(); }
 let sending = false;
 async function sendToDoc(fromTap = false) {
   if (!gdocOn() || sending) return;
-  const caps = db.captures.filter((c) => !c.sent && c.at >= (db.gdoc.since || 0));
+  // Everything not sent yet from this session (also pages scanned before the
+  // doc was connected), and anything newer than when the doc was chosen.
+  const inSession = new Set(session.flatMap((p) => p.ids || []));
+  const caps = db.captures.filter((c) => !c.sent && (inSession.has(c.id) || c.at >= (db.gdoc.since || 0)));
   if (!caps.length) { if (fromTap) $("toast").textContent = "Everything is already in your doc."; return; }
   if (!gdocs.token()) {
     if (fromTap) { save(); gdocs.signIn(); return; }
     $("sendDoc").hidden = false;
     $("sendDoc").textContent = "Sign in to send";
+    docNote("Not sent: sign in to Google again (notes → Sign in to send)", true);
     return;
   }
   sending = true;
+  docNote(`Sending to ${db.gdoc.title || "your doc"}…`);
   try {
     db.gdoc.cited = db.gdoc.cited || {};
     const books = [...new Set(caps.map((c) => c.bookId))];
@@ -652,12 +689,16 @@ async function sendToDoc(fromTap = false) {
     $("sendDoc").textContent = "Send to Doc";
     $("toast").textContent = `Sent to ${db.gdoc.title || "your doc"}.`;
     setTimeout(() => { $("toast").textContent = ""; }, 3500);
+    docNote(`Sent to ${db.gdoc.title || "your doc"} ✓`);
   } catch (e) {
-    console.error(e);
-    if (e.signin) { $("sendDoc").textContent = "Sign in to send"; }
-    else $("toast").textContent = e.status === 404 || e.status === 403
-      ? "Couldn’t open that Google Doc. Check the link under Book."
-      : "Couldn’t send to Google Docs. Tap Send to Doc to try again.";
+    console.error(e, e.detail);
+    let msg;
+    if (e.signin) { $("sendDoc").textContent = "Sign in to send"; msg = "Not sent: sign in to Google again (notes → Sign in to send)"; }
+    else if (e.status === 404) msg = "Not sent: that Google Doc wasn’t found. Check the link under Book.";
+    else if (e.status === 403) msg = "Not sent: Google refused (403). Is the Docs API on, and is the doc yours?";
+    else msg = `Not sent to Google Docs (${e.status || e.message}). Tap Send to Doc to try again.`;
+    $("toast").textContent = msg;
+    docNote(msg, true);
   } finally { sending = false; }
 }
 
