@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0a0a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="marqit">
+  <title>marqit</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <!-- Scan: the camera, with the highlights it sees marked live -->
+  <section id="scan" class="view">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="overlay"></canvas>
+    <img id="still" alt="" hidden>
+    <header class="bar top">
+      <span class="wordmark">marqit <small id="version" class="version">0.10.1</small></span>
+      <span class="tools">
+        <button id="torchBtn" class="iconbtn" aria-pressed="false" aria-label="Flash">
+          <svg viewBox="0 0 24 24" width="22" height="22"><path d="M13 2 4 14h7l-1 8 9-12h-7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+        </button>
+        <button id="menuBtn" class="iconbtn" aria-label="More">
+          <svg viewBox="0 0 24 24" width="22" height="22"><circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/></svg>
+        </button>
+      </span>
+    </header>
+    <!-- Live information about what the camera sees -->
+    <div id="info" class="info"><span id="infoDot" class="dot"></span><span id="hint">Starting the camera…</span></div>
+    <p id="infoBook" class="infobook"></p>
+    <p id="docNote" class="docnote" hidden></p>
+    <p id="zoomLabel" class="zoomlabel" hidden></p>
+    <div id="flashOverlay" class="flashov"></div>
+    <img id="flyThumb" class="fly" alt="" hidden>
+    <label id="hapticLabel" class="haptic" aria-hidden="true"><input type="checkbox" switch id="hapticSwitch" tabindex="-1"></label>
+    <div id="lineBar" class="linebar" hidden></div>
+    <div id="lineRow" class="linerow" hidden><p id="lineText" class="serif"></p></div>
+    <div id="noCamera" class="nocam" hidden>
+      <p id="noCameraText">The camera isn’t available here.</p>
+      <label class="btn primary">Take a photo<input id="takePhoto" type="file" accept="image/*" capture="environment" hidden></label>
+    </div>
+    <footer class="bar bottom">
+      <button id="queue" class="stack" aria-label="Notes from this session"><img id="stackImg" alt=""><span id="stackCount" class="badge" hidden>0</span></button>
+      <button id="shutter" class="shutter" aria-label="Capture page" disabled><span></span></button>
+      <span class="side right">
+        <button id="picBtn" class="iconbtn picbtn" aria-label="Add the whole view as a picture">
+          <svg viewBox="0 0 24 24" width="24" height="24"><rect x="3.5" y="5" width="17" height="14" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="10" r="1.6" fill="currentColor"/><path d="M4 17l5-5 4 4 3-3 4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+        </button>
+        <button id="newRow" class="plain" hidden>New row</button>
+        <span id="reading" class="reading" hidden></span>
+      </span>
+    </footer>
+
+    <!-- Everything else, out of the way -->
+    <div id="menu" class="menu" hidden>
+      <div class="menucard">
+        <button class="mrow" id="toNotes"><span>Notes</span><span class="val" id="noteCount"></span></button>
+        <button class="mrow" id="toBook"><span>Book</span><span class="val" id="bookName">Add book</span></button>
+        <button class="mrow" id="toDoc"><span>Google Doc</span><span class="val" id="docName">Not connected</span></button>
+        <label class="mrow" id="photosBtn"><span>Read photos</span><span class="val">From your library</span><input id="pickPhotos" type="file" accept="image/*" multiple hidden></label>
+        <p class="mhead">Settings</p>
+        <button class="mrow" id="autoBtn" aria-pressed="true"><span>Capture by itself</span><span class="sw"></span></button>
+        <button class="mrow" id="lineBtn" aria-pressed="false"><span>Line by line</span><span class="sw"></span></button>
+        <button class="mrow" id="readerBtn" aria-pressed="true"><span>Reader</span><span class="val" id="readerVal">New</span></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Session: the pages read since you started, as notes -->
+  <section id="result" class="view sheet drawer">
+    <header class="bar">
+      <button id="resultBack" class="plain">Camera</button>
+      <span id="resultTitle" class="title">This session</span>
+      <button id="newSession" class="plain">Clear</button>
+    </header>
+    <div class="scroll">
+      <p id="resultSource" class="source serif"></p>
+      <div id="pages"></div>
+      <p id="resultEmpty" class="empty" hidden>No pages yet. Point the camera at a highlighted page and tap the shutter. You can keep scanning while pages are read.</p>
+    </div>
+    <footer class="actions">
+      <div class="seg" role="group" aria-label="Insert as">
+        <button data-layout="running">Running text</button>
+        <button data-layout="bullets">Bullet points</button>
+      </div>
+      <div class="row">
+        <button id="copyPage" class="btn primary">Copy notes</button>
+        <button id="sendDoc" class="btn" hidden>Send to Doc</button>
+        <button id="sharePage" class="btn">Share</button>
+      </div>
+      <p id="toast" class="toast" aria-live="polite"></p>
+    </footer>
+  </section>
+
+  <!-- Notes: everything kept, by book and page -->
+  <section id="notes" class="view sheet" hidden>
+    <header class="bar">
+      <button id="notesBack" class="plain">Scan</button>
+      <span class="title">Notes</span>
+      <button id="notesCopy" class="plain strong">Copy all</button>
+    </header>
+    <div class="scroll">
+      <input id="search" class="search" type="search" placeholder="Search passages">
+      <div id="notesList"></div>
+      <p id="notesEmpty" class="empty" hidden>Nothing yet. Scan a highlighted page and the passages land here.</p>
+    </div>
+    <p id="toast2" class="toast floating" aria-live="polite"></p>
+  </section>
+
+  <!-- Book: what you are reading, for the citation -->
+  <section id="book" class="view sheet" hidden>
+    <header class="bar">
+      <button id="bookBack" class="plain">Done</button>
+      <span class="title">Book</span>
+      <button id="bookNew" class="plain">New</button>
+    </header>
+    <div class="scroll">
+      <form id="bookForm" class="form" autocomplete="off">
+        <label>Title<input name="title" placeholder="Sveriges konstitutionella …"></label>
+        <label>Author(s)<input name="authors" placeholder="Firstname Lastname"></label>
+        <div class="two">
+          <label>Year<input name="year" inputmode="numeric"></label>
+          <label>Edition<input name="edition" inputmode="numeric"></label>
+        </div>
+        <label>Publisher<input name="publisher" placeholder="Studentlitteratur"></label>
+        <label>Citation style
+          <select name="style"><option>OSCOLA</option><option>Bluebook</option><option>APA</option></select>
+        </label>
+        <p class="preview serif" id="bookPreview"></p>
+      </form>
+      <h3 class="list-head">Your books</h3>
+      <ul id="bookList" class="books"></ul>
+      <p class="muted small">Everything stays on this phone. Nothing is uploaded.</p>
+      <p id="camInfo" class="muted small"></p>
+    </div>
+  </section>
+
+  <!-- Google Doc: where the notes are written -->
+  <section id="doc" class="view sheet" hidden>
+    <header class="bar">
+      <button id="docBack" class="plain">Done</button>
+      <span class="title">Google Doc</span>
+      <span class="plain" style="visibility:hidden">Done</span>
+    </header>
+    <div class="scroll">
+      <div id="gdocBox" class="form">
+        <p id="gdocState" class="small muted"></p>
+        <label>Link to your document<input id="gdocLink" placeholder="https://docs.google.com/document/d/…" autocomplete="off" inputmode="url"></label>
+        <button id="gdocConnect" class="btn primary">Connect Google</button>
+        <button class="mrow light" id="gdocAutoRow" aria-pressed="true"><span>Send each page as soon as it is read</span><span class="sw"></span></button>
+        <button id="gdocSendNow" class="btn">Send now</button>
+        <p class="small muted" id="gdocWhere">New notes are added at the very end of the document. <a id="gdocOpen" href="#" target="_blank" rel="noopener">Open it</a></p>
+        <button id="gdocAgain" class="btn">Send this session again</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Fix an unsure word: the word as photographed, enlarged, and choices -->
+  <div id="fix" class="fix" hidden>
+    <div class="fixcard">
+      <p class="small muted">The word as photographed</p>
+      <canvas id="fixCrop"></canvas>
+      <div id="fixOptions" class="fixopts"></div>
+      <input id="fixInput" class="fixinput" autocomplete="off" autocapitalize="off" spellcheck="false" lang="sv">
+      <div class="row">
+        <button id="fixCancel" class="btn">Cancel</button>
+        <button id="fixSave" class="btn primary">Use this</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

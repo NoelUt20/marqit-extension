@@ -21,7 +21,7 @@ import Tesseract from "../lib/tesseract/tesseract.esm.min.js";
 const { createWorker } = Tesseract;
 import { measureWord, classifyWords, greyOf } from "./style.js";
 import { findHeadings } from "./format.js";
-import { readBands, bandPassages } from "./bands.js";
+import { readBands, bandPassages, pageVocab } from "./bands.js";
 
 const MAX_SIDE = 2600;          // big phone photos are scaled down to this
 const HIGHLIGHT_SHARE = 0.4;    // share of the paper behind a word that must be coloured
@@ -30,8 +30,14 @@ const EDGE = 0.12;              // top/bottom share of the page searched for the
 let workerPromise = null;
 let workerLang = null;
 
+// Inside the extension the reader's files come from the extension; on the
+// phone app (app/) they come from the same web site, next to this file.
+const inExtension = typeof chrome !== "undefined" && !!(chrome.runtime && chrome.runtime.getURL);
+
 function lib(path) {
-  return chrome.runtime.getURL(`lib/tesseract/${path}`);
+  return inExtension
+    ? chrome.runtime.getURL(`lib/tesseract/${path}`)
+    : new URL(`../lib/tesseract/${path}`, import.meta.url).href;
 }
 
 export async function getWorker(lang, onProgress) {
@@ -43,22 +49,39 @@ export async function getWorker(lang, onProgress) {
     corePath: lib("tesseract-core-simd-lstm.wasm.js"),
     langPath: lib("lang"),
     gzip: true,
-    cacheMethod: "none",          // the language files are already inside the extension
+    // In the extension the language files are already inside it; on the
+    // phone the browser keeps them after the first visit.
+    cacheMethod: inExtension ? "none" : "write",
     workerBlobURL: false,         // extensions may only start workers from their own files
     logger: (m) => onProgress && onProgress(m),
   }).catch((e) => { workerPromise = null; throw e; });
   return workerPromise;
 }
 
+// Decode a photo the right way up. Safari can be picky about the options of
+// createImageBitmap, so a plain <img> (which also turns photos upright) is
+// the fallback.
+async function decode(blob) {
+  try { return await createImageBitmap(blob, { imageOrientation: "from-image" }); } catch {}
+  if (typeof Image === "undefined") throw new Error("unreadable");
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return await createImageBitmap(img);
+  } finally { URL.revokeObjectURL(url); }
+}
+
 // Load a File/Blob into a canvas, scaled down if it is very large.
-async function toCanvas(blob) {
+export async function toCanvas(blob) {
   let bitmap;
   try {
-    bitmap = await createImageBitmap(blob, { imageOrientation: "from-image" });
+    bitmap = await decode(blob);
   } catch {
     const err = new Error("unreadable");
     err.userMessage = /heic|heif/i.test(blob.type || blob.name || "")
-      ? "Chrome can’t open HEIC photos. Save it as JPG or PNG and try again."
+      ? "This browser can’t open HEIC photos. Save it as JPG or PNG and try again."
       : "Couldn’t open that file. Try a JPG or PNG photo.";
     throw err;
   }
@@ -93,7 +116,7 @@ export function flatten(src, w, h) {
   });
   // Paper tint: middle red/green and blue/green of the paper pixels in big tiles.
   const T = Math.max(32, Math.round(Math.max(w, h) / 12));
-  const tint = (ch) => tileMap(w, h, T, (x0, y0, x1, y1) => {
+  const tint = (ch, opts) => tileMap(w, h, T, (x0, y0, x1, y1) => {
     const vals = [];
     for (let y = y0; y < y1; y += 4) for (let x = x0; x < x1; x += 4) {
       const p = y * w + x;
@@ -104,8 +127,12 @@ export function flatten(src, w, h) {
     if (vals.length < 20) return null;
     vals.sort((a, b) => a - b);
     return vals[vals.length >> 1];
-  });
-  const tr = tint(0), tb = tint(2);
+  }, opts);
+  // On a page coloured with a heavy hand, a whole tile can be highlighter:
+  // its middle tint is then yellow, which would wipe the highlight out. Such
+  // a tile may be no less blue than the page as a whole, give or take what
+  // uneven light does.
+  const tr = tint(0), tb = tint(2, { floor: 0.06 });
   const out = new ImageData(w, h);
   const d = out.data;
   for (let y = 0; y < h; y++) {
@@ -123,7 +150,7 @@ export function flatten(src, w, h) {
 
 // A value per tile (fn may return null: filled from the rest), smoothed with
 // a 3×3 median and read back with bilinear interpolation via .at(x, y).
-function tileMap(w, h, T, fn) {
+function tileMap(w, h, T, fn, { floor = null } = {}) {
   const tw = Math.ceil(w / T), th = Math.ceil(h / T);
   let g = new Array(tw * th);
   for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++) {
@@ -131,7 +158,7 @@ function tileMap(w, h, T, fn) {
   }
   const known = g.filter((v) => v != null).sort((a, b) => a - b);
   const fill = known.length ? known[known.length >> 1] : 1;
-  g = g.map((v) => (v == null ? fill : v));
+  g = g.map((v) => (v == null ? fill : floor != null ? Math.max(v, fill - floor) : v));
   const m = new Float32Array(tw * th);
   for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++) {
     const n = [];
@@ -279,6 +306,8 @@ export function joinWords(words) {
     out += t + (next ? " " : "");
   }
   return out
+    .replace(/(^|\s)\|(?=\s|$)/g, "$1")  // a stray bar (a pen line or the page edge)
+    .replace(/\$/g, "§")                 // the reader takes § for $ (no $ in law books)
     .replace(/\s+([,.;:!?)\]»”’])/g, "$1")
     .replace(/([(\[«“])\s+/g, "$1")
     .replace(/\s{2,}/g, " ")
@@ -365,10 +394,22 @@ export function findPageNumber(lines, h) {
   // page often sits a little lower, so the top fifth is searched.
   const top = lines.filter((l) => l.mid < h * 0.2).sort((a, b) => a.mid - b.mid);
   for (const line of top.slice(0, 3)) {
-    const m = /(?:^|\s)(\d{1,4})\s*$/.exec(line.text.trim()) || /^(\d{1,4})\s+\p{L}/u.exec(line.text.trim());
-    if (m && line.text.trim().length > 8) return m[1];
+    // A number first is usually the chapter ("1 Introduktion", "3 Förarbeten"),
+    // so only a larger one counts as the page there.
+    const m = /(?:^|\s)(\d{1,4})\s*$/.exec(line.text.trim()) || /^(\d{2,4})\s+\p{L}/u.exec(line.text.trim());
+    if (m && line.text.trim().length > 8 && (/\d\s*$/.test(line.text.trim()) || +m[1] >= 20)) return m[1];
   }
   return null;
+}
+
+// The running head at the top of a book page without its page number
+// ("Inledning – aktörer, funktioner 63" → "Inledning – aktörer, funktioner"):
+// the chapter, for the outline of the notes.
+export function runningHead(lines, h) {
+  const top = lines.filter((l) => l.mid < h * 0.15).sort((a, b) => a.mid - b.mid)[0];
+  if (!top) return null;
+  const raw = top.text.trim(), t = raw.replace(/^\d{1,4}\s+|\s+\d{1,4}$/g, "").trim();
+  return t !== raw && t.length > 3 && /\p{L}{3}/u.test(t) ? t : null;
 }
 
 // The page number from the top or bottom line of print read on its own
@@ -485,19 +526,48 @@ export async function readCanvas(ctx, w, h, { lang = "swe+eng", onProgress, band
     const textLeft = lefts.length ? lefts[Math.floor(lefts.length * 0.2)] : 0;
     const textRight = rights.length ? rights[Math.floor(rights.length * 0.8)] : w;
     say("Reading highlighted lines");
-    const lns = await readBands(colour, w, h, { worker, minSat, pitch: isFinite(usual) ? usual : lineH * 1.2 });
+    // The page's own headings (from the whole-page reading), by height. A
+    // running head at the top of the page, or a line ending in the page
+    // number, is not a heading.
+    const heads = [];
+    for (const [para, hd] of findHeadings(words, joinWords)) {
+      const ws = words.filter((x) => x.para === para);
+      const y0 = Math.min(...ws.map((x) => x.bbox.y0)), y1 = Math.max(...ws.map((x) => x.bbox.y1));
+      if (y1 < h * 0.12 || /\d\s*$/.test(hd.text)) continue;
+      heads.push({ ...hd, y0, y1 });
+    }
+    heads.sort((a, b) => a.y0 - b.y0);
+    const lns = await readBands(colour, w, h, { worker, minSat, pitch: isFinite(usual) ? usual : lineH * 1.2, vocab: pageVocab(words) });
+    // A highlighted line on a heading is that heading: it is kept apart from
+    // the text around it.
+    for (const ln of lns) ln.head = heads.find((hd) => ln.mid >= hd.y0 - lineH * 0.3 && ln.mid <= hd.y1 + lineH * 0.3) || null;
     byLine = bandPassages(lns, lns.left ?? textLeft, lns.right ?? textRight);
     const hl = words.filter((x) => x.colour);
     const fullConf = hl.length ? hl.reduce((a, x) => a + (x.conf || 0), 0) / hl.length : 0;
     const lineConf = byLine.length ? byLine.reduce((a, x) => a + x.conf, 0) / byLine.length : 0;
     if (byLine.length && lineConf > fullConf + 3) {
-      passages = byLine.map((x) => ({ text: x.text, html: null, colour: x.colour, uncertain: [], isHeading: 0, heading: null }));
+      passages = byLine.map((x) => {
+        // Only a heading if the highlighted line really is (part of) it: most
+        // of its words are in the heading as the whole page read it.
+        const ws = (t) => t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((q) => q.length > 1);
+        const hw = x.head ? new Set(ws(x.head.text)) : null;
+        const bw = ws(x.text);
+        const on = hw && bw.length && bw.filter((q) => hw.has(q)).length >= bw.length * 0.6 ? x.head : null;
+        const above = heads.filter((hd) => hd.y1 < x.y - lineH * 0.3).pop();
+        return {
+          // a highlighted heading is given whole, as printed
+          text: on ? on.text : x.text, html: null, colour: x.colour, uncertain: x.unsure || [], unsureAt: on ? [] : x.unsureAt || [],
+          isHeading: on ? on.level : 0,
+          heading: !on && above ? { text: above.text, level: above.level } : null,
+        };
+      });
     }
     byLine = { fullConf, lineConf, lines: lns, edges: lns.edges };
   }
 
   return {
     page: findPageNumber(lines, h) || edgePageNumber(byLine && byLine.edges),
+    chapter: runningHead(lines, h),
     passages,
     byLine,
     size: { w, h },
