@@ -7,7 +7,7 @@
 //
 // CLIENT_ID comes from Noel's own Google Cloud project (see README).
 
-export const CLIENT_ID = "";
+export const CLIENT_ID = "338011403465-piclhmfgepgm1g78601aq4gpqqup5otm.apps.googleusercontent.com";
 const SCOPE = "https://www.googleapis.com/auth/documents";
 const KEY = "marqit-gdoc";
 
