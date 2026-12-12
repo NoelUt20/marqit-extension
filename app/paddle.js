@@ -28,6 +28,8 @@ const MODELS = {
 
 ort.env.wasm.wasmPaths = here("lib/ort/");
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+// on the page itself, the reading runs in a worker so the screen never freezes
+ort.env.wasm.proxy = typeof document !== "undefined";
 
 let loading = null;
 

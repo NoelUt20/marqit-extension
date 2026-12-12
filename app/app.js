@@ -11,6 +11,36 @@
 import { readPhoto, readCanvas } from "../extension/src/photo.js";
 // The new reader (PaddleOCR, see paddle.js) is loaded only when it is used.
 const paddle = () => import("./paddle.js");
+
+// The new reader runs in its own worker (readworker.js), so the camera and
+// buttons keep moving while a page is read. If workers can't load modules
+// (old browsers), it runs on the page as before.
+let rw = null, rwId = 0;
+const rwJobs = new Map();
+function readerWorker() {
+  if (rw !== null) return rw;
+  try {
+    rw = new Worker(new URL("./readworker.js", import.meta.url), { type: "module" });
+    rw.onmessage = (e) => {
+      const { id, progress, result, error } = e.data, job = rwJobs.get(id);
+      if (!job) return;
+      if (progress) return job.onProgress && job.onProgress(progress);
+      rwJobs.delete(id);
+      error ? job.reject(new Error(error)) : job.resolve(result);
+    };
+    rw.onerror = () => { for (const j of rwJobs.values()) j.reject(new Error("worker failed")); rwJobs.clear(); rw = false; };
+  } catch { rw = false; }
+  return rw;
+}
+async function readInWorker(msg, transfer, onProgress, fallback) {
+  const w = readerWorker();
+  if (!w) return fallback();
+  const id = ++rwId;
+  return new Promise((resolve, reject) => {
+    rwJobs.set(id, { resolve, reject, onProgress });
+    w.postMessage({ id, ...msg }, transfer);
+  });
+}
 import { formatCitation, hasSource } from "../extension/src/citation.js";
 import { blocks, buildDoc, buildParas } from "./notes.js";
 import * as gdocs from "./gdocs.js";
@@ -43,7 +73,7 @@ const citeOf = (b) => (b && hasSource(bookSource(b)) ? formatCitation(bookSource
 
 // ---------- views ----------
 
-const views = ["scan", "result", "notes", "book"];
+const views = ["scan", "result", "notes", "book", "doc"];
 let current = "scan";
 function show(name) {
   // The notes are a drawer over the camera: the camera stays where it is.
@@ -68,6 +98,7 @@ function show(name) {
   if (camera) camera.pause(name !== "scan");
   if (name === "notes") { renderNotes(); motion.stagger($("notesList").children); }
   if (name === "book") renderBook();
+  if (name === "doc") renderGdoc();
   if (name === "scan") renderScanBar();
 }
 
@@ -90,6 +121,8 @@ let overlayView = null;
 let lastThumb = "";
 
 function renderScanBar() {
+  const g = db.gdoc || {};
+  $("docName").textContent = g.id ? (g.title || "Connected") : "Not connected";
   const b = activeBook();
   $("bookName").textContent = b ? (b.title || b.authors || "Book") : "Add book";
   $("infoBook").textContent = b ? (b.title || b.authors || "") : "";
@@ -332,14 +365,17 @@ async function captureFromCamera() {
   setHint("Captured. Go to the next page");
   const pic = new Promise((res) => shot.canvas.toBlob(res, "image/jpeg", 0.92));
   enqueue(readWith(
-    async (onProgress) => (await paddle()).readCanvasNew(shot.ctx, shot.w, shot.h, { onProgress }),
+    async (onProgress) => {
+      const bitmap = await createImageBitmap(shot.canvas);
+      return readInWorker({ bitmap }, [bitmap], onProgress, async () => (await paddle()).readCanvasNew(shot.ctx, shot.w, shot.h, { onProgress }));
+    },
     (onProgress) => readCanvas(shot.ctx, shot.w, shot.h, { bands: true, onProgress }),
   ), pic);
 }
 
 function readFiles(files) {
   for (const f of [...files]) enqueue(readWith(
-    async (onProgress) => (await paddle()).readPhotoNew(f, { onProgress }),
+    async (onProgress) => readInWorker({ blob: f }, [], onProgress, async () => (await paddle()).readPhotoNew(f, { onProgress })),
     (onProgress) => readPhoto(f, { onProgress }),
   ), Promise.resolve(f));
 }
@@ -706,15 +742,16 @@ function renderGdoc() {
   const box = $("gdocState");
   if (!gdocs.ready()) {
     box.textContent = "Needs a one-time Google setup before it can be switched on.";
-    $("gdocConnect").disabled = true; $("gdocLink").disabled = true; $("gdocAuto").disabled = true;
+    $("gdocConnect").disabled = true; $("gdocLink").disabled = true;
     return;
   }
   const g = db.gdoc || {};
   $("gdocLink").value = g.link || "";
-  $("gdocAuto").checked = g.auto !== false;
+  $("gdocAutoRow").setAttribute("aria-pressed", String(g.auto !== false));
+  $("gdocAutoRow").hidden = $("gdocSendNow").hidden = !g.id;
   const signed = !!gdocs.token();
   box.textContent = g.id
-    ? `Writing into ${g.title ? `“${g.title}”` : "your doc"}${signed ? "." : ". Sign in once per session to send."}`
+    ? `Writing into ${g.title ? `“${g.title}”` : "your doc"}${signed ? "." : ". Tap Connect Google to send."}`
     : "Paste the link to the Google Doc your notes should go into.";
   $("gdocConnect").textContent = signed ? "Signed in to Google" : "Connect Google";
   $("gdocConnect").disabled = signed;
@@ -836,7 +873,7 @@ $("shutter").addEventListener("click", captureFromCamera);
 $("menuBtn").addEventListener("click", () => motion.openMenu($("menu")));
 $("menu").addEventListener("click", (e) => {
   // a tap outside the card closes it; Book, All notes and Read photos close it too
-  if (e.target === $("menu") || e.target.closest("#toBook, #toNotes, #photosBtn")) motion.closeMenu($("menu"));
+  if (e.target === $("menu") || e.target.closest("#toBook, #toNotes, #toDoc, #photosBtn")) motion.closeMenu($("menu"));
 });
 $("lineBtn").addEventListener("click", () => { if (mode === "line") commitRow(); setMode(mode === "line" ? "page" : "line"); });
 $("newRow").addEventListener("click", commitRow);
@@ -849,7 +886,10 @@ $("gdocLink").addEventListener("change", async (e) => {
   if (gdocs.token()) { try { db.gdoc.title = await gdocs.docTitle(id); save(); } catch { /* shown on send */ } }
   renderGdoc();
 });
-$("gdocAuto").addEventListener("change", (e) => { db.gdoc = { ...(db.gdoc || {}), auto: e.target.checked }; save(); });
+$("gdocAutoRow").addEventListener("click", () => { db.gdoc = { ...(db.gdoc || {}), auto: !(db.gdoc && db.gdoc.auto === false) ? false : true }; save(); renderGdoc(); });
+$("gdocSendNow").addEventListener("click", () => sendToDoc(true));
+$("toDoc").addEventListener("click", () => show("doc"));
+$("docBack").addEventListener("click", () => { renderScanBar(); show("scan"); });
 $("gdocConnect").addEventListener("click", () => { save(); gdocs.signIn(); });
 const showReader = () => {
   $("readerVal").textContent = reader === "new" ? "New" : "Classic";
