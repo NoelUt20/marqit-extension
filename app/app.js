@@ -44,6 +44,7 @@ async function readInWorker(msg, transfer, onProgress, fallback) {
 import { formatCitation, hasSource } from "../extension/src/citation.js";
 import { blocks, buildDoc, buildParas } from "./notes.js";
 import * as gdocs from "./gdocs.js";
+import { putImage, getImage, toJpeg } from "./images.js";
 import { startCamera } from "./camera.js";
 import { startOverlay } from "./overlay.js";
 import * as motion from "./motion.js";
@@ -373,6 +374,30 @@ async function captureFromCamera() {
   ), pic);
 }
 
+// The picture button: the whole view goes into the notes as a picture (a
+// diagram, a table), not read as text. It lands where you are in the notes:
+// under the page you scanned last.
+async function captureImage() {
+  if (!camera) return;
+  armed = false; readySince = 0;
+  shotBands = lastState && lastState.bands ? lastState.bands.slice() : [];
+  shotOff = { x: 0, y: 0 };
+  const shot = await camera.capture();
+  const blob = await toJpeg(shot.canvas);
+  const id = uid();
+  await putImage(id, blob);
+  const url = await new Promise((r) => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(blob); });
+  imageUrls.set(id, url);
+  const last = [...session].reverse().find((p) => p.state === "done" && p.page);
+  const c = { id: uid(), kind: "image", imageId: id, bookId: db.activeBook, page: last ? last.page : "", at: Date.now(), order: 0, text: "", colour: "yellow", uncertain: [] };
+  db.captures.push(c);
+  save();
+  session.push({ id: uid(), state: "done", page: c.page, ids: [c.id], book: db.activeBook, kind: "image" });
+  captured(url);
+  setHint("Picture added");
+  autoSend();
+}
+
 function readFiles(files) {
   for (const f of [...files]) enqueue(readWith(
     async (onProgress) => readInWorker({ blob: f }, [], onProgress, async () => (await paddle()).readPhotoNew(f, { onProgress })),
@@ -439,6 +464,7 @@ function setMode(m) {
   $("lineBar").hidden = !line;
   $("lineRow").hidden = !line || !row;
   $("newRow").hidden = !line;
+  $("picBtn").hidden = line;
   $("photosBtn").hidden = line;
   armed = true; readySince = 0;
   setHint(line ? "Line up the bar with a line of text" : "Point at a highlighted page");
@@ -537,7 +563,23 @@ function editable(el, c, after) {
   });
 }
 
+// A picture you added: shown as it is, with Remove.
+const imageUrls = new Map();   // imageId -> data: URL, for copying and showing
+function imageItem(c, after) {
+  const li = document.createElement("li");
+  li.className = "picture";
+  li.innerHTML = `<img alt="Picture"><div class="links"><span class="small muted">Picture</span><button data-act="remove">Remove</button></div>`;
+  const img = li.querySelector("img");
+  if (imageUrls.has(c.imageId)) img.src = imageUrls.get(c.imageId);
+  else getImage(c.imageId).then((b) => { if (!b) return; const r = new FileReader(); r.onload = () => { imageUrls.set(c.imageId, r.result); img.src = r.result; }; r.readAsDataURL(b); });
+  const remove = () => { db.captures = db.captures.filter((x) => x.id !== c.id); save(); after && after(); };
+  li.querySelector('[data-act="remove"]').addEventListener("click", remove);
+  motion.swipeToRemove(li, remove);
+  return li;
+}
+
 function passageItem(c, toast, after) {
+  if (c.kind === "image") return imageItem(c, after);
   const li = document.createElement("li");
   li.innerHTML = `<div class="quote" contenteditable="true" spellcheck="true" lang="sv">${passageHtml(c)}</div>
     <div class="links"><span class="mark ${esc(c.colour)}"></span><button data-act="copy">Copy</button><button data-act="remove">Remove</button></div>`;
@@ -722,7 +764,31 @@ async function sendToDoc(fromTap = false) {
       const list = caps.filter((c) => c.bookId === b);
       paras.push(...buildParas(list, (id) => citeOf(db.books.find((x) => x.id === id)), db.layout, { withCitation: !db.gdoc.cited[b], seen }));
     }
-    await gdocs.append(db.gdoc.id, paras);
+    // Pictures you added: through your Drive for a moment (see gdocs.js).
+    const ups = [];
+    try {
+      for (const p of paras) {
+        if (!p.image) continue;
+        const blob = await getImage(p.image);
+        if (!blob) { p.image = null; p.text = "[Picture not found on this phone]"; continue; }
+        const up = await gdocs.uploadImage(blob);
+        ups.push({ p, up });
+        p.image = up.uris[0];
+      }
+      try { await gdocs.append(db.gdoc.id, paras); }
+      catch (e) {
+        if (!ups.length || e.signin || e.status === 404) throw e;
+        // Docs couldn't open the picture at the first address: the second, then a link
+        try { for (const { p, up } of ups) p.image = up.uris[1]; await gdocs.append(db.gdoc.id, paras); }
+        catch (e2) {
+          if (e2.signin) throw e2;
+          for (const { p, up } of ups) { p.image = null; p.text = `Picture: ${up.link}`; up.keep = true; }
+          await gdocs.append(db.gdoc.id, paras);
+        }
+      }
+    } finally {
+      for (const { up } of ups) up.keep ? up.revoke() : up.remove();
+    }
     for (const b of books) db.gdoc.cited[b] = true;
     db.gdoc.heads = [...seen].slice(-300);
     for (const c of caps) c.sent = true;
@@ -736,6 +802,7 @@ async function sendToDoc(fromTap = false) {
     let msg;
     if (e.signin) { $("sendDoc").textContent = "Sign in to send"; msg = "Not sent: sign in to Google again (notes → Sign in to send)"; }
     else if (e.status === 404) msg = "Not sent: that Google Doc wasn’t found. Check the link under Book.";
+    else if (e.drive && (e.status === 403 || e.status === 401)) msg = "Picture not sent: tap Connect Google again to allow pictures (and turn on the Google Drive API).";
     else if (e.status === 403) msg = "Not sent: Google refused (403). Is the Docs API on, and is the doc yours?";
     else msg = `Not sent to Google Docs (${e.status || e.message}). Tap Send to Doc to try again.`;
     $("toast").textContent = msg;
@@ -761,14 +828,14 @@ function renderGdoc() {
   box.textContent = g.id
     ? `Writing into ${g.title ? `“${g.title}”` : "your doc"}${signed ? "." : ". Tap Connect Google to send."}`
     : "Paste the link to the Google Doc your notes should go into.";
-  $("gdocConnect").textContent = signed ? "Signed in to Google" : "Connect Google";
-  $("gdocConnect").disabled = signed;
+  // stays tappable: signing in again also allows pictures for older sign-ins
+  $("gdocConnect").textContent = signed ? "Signed in · connect again" : "Connect Google";
 }
 
 // ---------- copying ----------
 
 function buildCopy(caps) {
-  return buildDoc(caps, (bookId) => citeOf(db.books.find((b) => b.id === bookId)), db.layout);
+  return buildDoc(caps, (bookId) => citeOf(db.books.find((b) => b.id === bookId)), db.layout, (c) => imageUrls.get(c.imageId));
 }
 
 async function copyCaptures(caps, toast) {
@@ -878,6 +945,7 @@ function onBookInput() {
 // ---------- wiring ----------
 
 $("shutter").addEventListener("click", captureFromCamera);
+$("picBtn").addEventListener("click", captureImage);
 $("menuBtn").addEventListener("click", () => motion.openMenu($("menu")));
 $("menu").addEventListener("click", (e) => {
   // a tap outside the card closes it; Book, All notes and Read photos close it too

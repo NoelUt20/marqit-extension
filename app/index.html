@@ -21,7 +21,7 @@
     <canvas id="overlay"></canvas>
     <img id="still" alt="" hidden>
     <header class="bar top">
-      <span class="wordmark">marqit <small id="version" class="version">0.9.8</small></span>
+      <span class="wordmark">marqit <small id="version" class="version">0.9.9</small></span>
       <span class="tools">
         <button id="torchBtn" class="iconbtn" aria-pressed="false" aria-label="Flash">
           <svg viewBox="0 0 24 24" width="22" height="22"><path d="M13 2 4 14h7l-1 8 9-12h-7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
@@ -49,6 +49,9 @@
       <button id="queue" class="stack" aria-label="Notes from this session"><img id="stackImg" alt=""><span id="stackCount" class="badge" hidden>0</span></button>
       <button id="shutter" class="shutter" aria-label="Capture page" disabled><span></span></button>
       <span class="side right">
+        <button id="picBtn" class="iconbtn picbtn" aria-label="Add the whole view as a picture">
+          <svg viewBox="0 0 24 24" width="24" height="24"><rect x="3.5" y="5" width="17" height="14" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="10" r="1.6" fill="currentColor"/><path d="M4 17l5-5 4 4 3-3 4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+        </button>
         <button id="newRow" class="plain" hidden>New row</button>
         <span id="reading" class="reading" hidden></span>
       </span>

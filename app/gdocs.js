@@ -8,7 +8,10 @@
 // CLIENT_ID comes from Noel's own Google Cloud project (see README).
 
 export const CLIENT_ID = "338011403465-piclhmfgepgm1g78601aq4gpqqup5otm.apps.googleusercontent.com";
-const SCOPE = "https://www.googleapis.com/auth/documents";
+// documents: add text to your doc. drive.file: put a picture you took in
+// your Drive just long enough for Google Docs to copy it into the doc (the
+// app can only see files it made itself).
+const SCOPE = "https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/drive.file";
 const KEY = "marqit-gdoc";
 
 export const ready = () => !!CLIENT_ID;
@@ -60,19 +63,47 @@ async function api(path, opts = {}) {
   return res.json();
 }
 
+async function drive(url, opts = {}) {
+  const t = token();
+  if (!t) throw Object.assign(new Error("signin"), { signin: true });
+  const res = await fetch(url, { ...opts, headers: { Authorization: `Bearer ${t}`, ...(opts.headers || {}) } });
+  if (res.status === 401) { keep({}); throw Object.assign(new Error("signin"), { signin: true }); }
+  if (!res.ok) throw Object.assign(new Error(`drive ${res.status}`), { status: res.status, drive: true, detail: await res.text() });
+  return res.status === 204 ? null : res.json();
+}
+
+// Google Docs only takes a picture from an address it can open itself. So
+// the picture is put in your Drive, opened to "anyone with the link" for the
+// few seconds it takes Docs to copy it, and then deleted from Drive again.
+export async function uploadImage(blob, name = "marqit picture.jpg") {
+  const form = new FormData();
+  form.append("metadata", new Blob([JSON.stringify({ name, mimeType: blob.type || "image/jpeg" })], { type: "application/json" }));
+  form.append("file", blob);
+  const f = await drive("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", { method: "POST", body: form });
+  await drive(`https://www.googleapis.com/drive/v3/files/${f.id}/permissions`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role: "reader", type: "anyone" }),
+  });
+  return {
+    uris: [`https://drive.google.com/uc?export=download&id=${f.id}`, `https://lh3.googleusercontent.com/d/${f.id}`],
+    link: `https://drive.google.com/file/d/${f.id}/view`,
+    revoke: () => drive(`https://www.googleapis.com/drive/v3/files/${f.id}/permissions/anyoneWithLink`, { method: "DELETE" }).catch(() => {}),
+    remove: () => drive(`https://www.googleapis.com/drive/v3/files/${f.id}`, { method: "DELETE" }).catch(() => {}),
+  };
+}
+
 export async function docTitle(id) {
   const d = await api(`${id}?fields=title`);
   return d.title;
 }
 
-// paras: [{ text, style: "NORMAL_TEXT" | "HEADING_2" | "HEADING_3", bullet, bold: [[from, to]], italic: [[from, to]] }]
+// paras: [{ text, style: "NORMAL_TEXT" | "HEADING_2" | "HEADING_3", bullet, bold: [[from, to]], italic: [[from, to]], image: uri }]
 export async function append(id, paras) {
   if (!paras.length) return;
   const doc = await api(`${id}?fields=body(content(endIndex))`);
   const content = doc.body.content || [];
   const end = content.length ? content[content.length - 1].endIndex - 1 : 1;
   const text = "\n" + paras.map((p) => p.text).join("\n");
-  const requests = [{ insertText: { location: { index: end }, text } }];
+  const requests = [{ insertText: { location: { index: end }, text } }], images = [];
   let at = end + 1;
   for (const p of paras) {
     const range = { startIndex: at, endIndex: at + p.text.length + 1 };
@@ -86,7 +117,12 @@ export async function append(id, paras) {
     // the pages under a heading: small and grey, as in Noel's own notes
     if (p.small && p.text.length) requests.push({ updateTextStyle: { range: plain, textStyle: { fontSize: { magnitude: 9, unit: "PT" }, foregroundColor: { color: { rgbColor: { red: 0.53, green: 0.53, blue: 0.53 } } } }, fields: "fontSize,foregroundColor" } });
     for (const [a, b] of p.italic || []) requests.push({ updateTextStyle: { range: { startIndex: at + a, endIndex: at + b }, textStyle: { italic: true }, fields: "italic" } });
+    if (p.image) images.push({ at, uri: p.image });
     at += p.text.length + 1;
+  }
+  // pictures last, from the end backwards, so the places of the text above stay right
+  for (const im of images.reverse()) {
+    requests.push({ insertInlineImage: { location: { index: im.at }, uri: im.uri, objectSize: { width: { magnitude: 440, unit: "PT" } } } });
   }
   await api(`${id}:batchUpdate`, { method: "POST", body: JSON.stringify({ requests }) });
 }

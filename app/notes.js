@@ -71,8 +71,9 @@ export function blocks(caps, seen = new Set()) {
       heading = c.heading.text;
       head(c.heading.level || 2, c.heading.text, c);
     }
-    // Every highlight stays where it is on the page, short ones too.
-    out.push({ kind: "passage", page: c.page, caps: [c] });
+    // Every highlight stays where it is on the page, short ones too; a
+    // picture you added goes in where you took it.
+    out.push({ kind: c.kind === "image" ? "image" : "passage", page: c.page, caps: [c] });
   }
   return out;
 }
@@ -92,10 +93,11 @@ export function outline(caps, seen) {
   for (let i = 0; i < bs.length; i++) {
     const b = bs[i];
     out.push(b);
-    if (b.kind === "heading" || (i === 0 && b.kind === "passage")) {
+    const body = (k) => k === "passage" || k === "image";
+    if (b.kind === "heading" || (i === 0 && body(b.kind))) {
       const from = b.kind === "heading" ? i + 1 : i;
       const pages = [];
-      for (let j = from; j < bs.length && bs[j].kind === "passage"; j++) pages.push(bs[j].page);
+      for (let j = from; j < bs.length && body(bs[j].kind); j++) pages.push(bs[j].page);
       const r = range(pages);
       if (r) {
         const at = b.kind === "heading" ? out.length : out.length - 1;
@@ -107,7 +109,8 @@ export function outline(caps, seen) {
 }
 
 // Text and HTML for pasting. books: id -> { citation: {text, html} | null }
-export function buildDoc(caps, citeFor, layout) {
+// imageUrl(cap): a data: URL for a picture you added, when there is one.
+export function buildDoc(caps, citeFor, layout, imageUrl = null) {
   const byBook = new Map();
   for (const c of caps) {
     if (!byBook.has(c.bookId)) byBook.set(c.bookId, []);
@@ -125,6 +128,9 @@ export function buildDoc(caps, citeFor, layout) {
         const tag = `h${Math.min(3, b.level)}`;
         text.push(b.text);
         html.push(`<${tag}>${esc(b.text)}</${tag}>`);
+      } else if (b.kind === "image") {
+        const src = imageUrl && imageUrl(b.caps[0]);
+        if (src) { text.push("[Picture]"); html.push(`<p><img src="${src}" style="max-width:100%"></p>`); }
       } else {
         const c = b.caps[0];
         const part = buildInsert({ quote: c.text, quoteHtml: c.html, page: "", citation: null, layout, auto: true, isHeading: 0, headingBefore: null });
@@ -162,6 +168,8 @@ export function buildParas(caps, citeFor, layout, { withCitation = true, seen } 
         out.push({ text: b.text, small: true });
       } else if (b.kind === "heading") {
         out.push({ text: b.text, style: `HEADING_${Math.min(3, b.level)}` });
+      } else if (b.kind === "image") {
+        out.push({ text: "", image: b.caps[0].imageId });
       } else {
         out.push({ text: b.caps[0].text, bullet: layout === "bullets" });
       }
