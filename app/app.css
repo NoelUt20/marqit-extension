@@ -53,7 +53,7 @@ button { cursor: pointer; }
 
 /* ---------- Scan ---------- */
 #scan { background: #000; color: #f5f5f5; }
-#scan .bar { border: 0; position: relative; z-index: 3; background: linear-gradient(#000a, #0000); }
+#scan .bar { border: 0; position: relative; z-index: 5; background: linear-gradient(#000a, #0000); }
 #scan .bar.bottom {
   position: absolute; left: 0; right: 0; bottom: 0;
   padding: 18px 22px calc(var(--safe-bottom) + 22px);
