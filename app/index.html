@@ -21,16 +21,19 @@
     <canvas id="overlay"></canvas>
     <img id="still" alt="" hidden>
     <header class="bar top">
-      <span class="wordmark">marqit <small id="version" class="version">0.8</small></span>
+      <span class="wordmark">marqit <small id="version" class="version">0.9</small></span>
       <span class="tools">
-        <button id="lineBtn" class="plain chip" aria-pressed="false">Line</button>
-        <button id="readerBtn" class="plain chip" aria-pressed="true" title="Which reader reads the page">New</button>
-        <button id="autoBtn" class="plain chip" aria-pressed="true">Auto</button>
-        <button id="torchBtn" class="plain chip" aria-pressed="false">Light</button>
-        <button id="toNotes" class="plain">Notes <span id="noteCount" class="muted"></span></button>
+        <button id="torchBtn" class="iconbtn" aria-pressed="false" aria-label="Flash">
+          <svg viewBox="0 0 24 24" width="22" height="22"><path d="M13 2 4 14h7l-1 8 9-12h-7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+        </button>
+        <button id="menuBtn" class="iconbtn" aria-label="More">
+          <svg viewBox="0 0 24 24" width="22" height="22"><circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/></svg>
+        </button>
       </span>
     </header>
-    <p id="hint" class="hint">Starting the camera…</p>
+    <!-- Live information about what the camera sees -->
+    <div id="info" class="info"><span id="infoDot" class="dot"></span><span id="hint">Starting the camera…</span></div>
+    <p id="infoBook" class="infobook"></p>
     <p id="zoomLabel" class="zoomlabel" hidden></p>
     <div id="flashOverlay" class="flashov"></div>
     <img id="flyThumb" class="fly" alt="" hidden>
@@ -41,13 +44,26 @@
       <p id="noCameraText">The camera isn’t available here.</p>
       <label class="btn primary">Take a photo<input id="takePhoto" type="file" accept="image/*" capture="environment" hidden></label>
     </div>
-    <button id="queue" class="queue" hidden></button>
     <footer class="bar bottom">
-      <label id="photosBtn" class="plain side">Photos<input id="pickPhotos" type="file" accept="image/*" multiple hidden></label>
-      <button id="newRow" class="plain side" hidden>New row</button>
+      <button id="queue" class="stack" aria-label="Notes from this session"><img id="stackImg" alt=""><span id="stackCount" class="badge" hidden>0</span></button>
       <button id="shutter" class="shutter" aria-label="Capture page" disabled><span></span></button>
-      <button id="toBook" class="plain side book"><span id="bookName">Add book</span></button>
+      <span class="side right">
+        <button id="newRow" class="plain" hidden>New row</button>
+        <span id="reading" class="reading" hidden></span>
+      </span>
     </footer>
+
+    <!-- Everything else, out of the way -->
+    <div id="menu" class="menu" hidden>
+      <div class="menucard">
+        <button class="mrow" id="autoBtn" aria-pressed="true"><span>Capture by itself</span><span class="sw"></span></button>
+        <button class="mrow" id="lineBtn" aria-pressed="false"><span>Line by line</span><span class="sw"></span></button>
+        <button class="mrow" id="readerBtn" aria-pressed="true"><span>Reader</span><span class="val" id="readerVal">New</span></button>
+        <button class="mrow" id="toBook"><span>Book</span><span class="val" id="bookName">Add book</span></button>
+        <button class="mrow" id="toNotes"><span>All notes</span><span class="val" id="noteCount"></span></button>
+        <label class="mrow" id="photosBtn"><span>Read photos</span><span class="val">From your library</span><input id="pickPhotos" type="file" accept="image/*" multiple hidden></label>
+      </div>
+    </div>
   </section>
 
   <!-- Session: the pages read since you started, as notes -->

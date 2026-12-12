@@ -15,6 +15,8 @@ import { formatCitation, hasSource } from "../extension/src/citation.js";
 import { blocks, buildDoc, buildParas } from "./notes.js";
 import * as gdocs from "./gdocs.js";
 import { startCamera } from "./camera.js";
+import { startOverlay } from "./overlay.js";
+import * as motion from "./motion.js";
 import { barInFrame, readLine, appendLine } from "./line.js";
 
 const $ = (id) => document.getElementById(id);
@@ -43,16 +45,25 @@ let current = "scan";
 function show(name) {
   // The notes are a drawer over the camera: the camera stays where it is.
   if (name === "result") {
+    const opening = current !== "result";
     current = "result";
     $("result").classList.add("open");
     renderSession();
+    if (opening) motion.stagger($("pages").children);
     return;
   }
   $("result").classList.remove("open");
+  const prev = current;
   current = name;
-  for (const v of views) if (v !== "result") $(v).hidden = v !== name;
+  // Book and Notes slide over the camera, and slide away again.
+  for (const v of views) {
+    if (v === "result" || v === "scan") continue;
+    if (v === name && $(v).hidden) motion.enterView($(v));
+    else if (v !== name && !$(v).hidden) { if (v === prev) motion.leaveView($(v)); else $(v).hidden = true; }
+  }
+  $("scan").hidden = false;
   if (camera) camera.pause(name !== "scan");
-  if (name === "notes") renderNotes();
+  if (name === "notes") { renderNotes(); motion.stagger($("notesList").children); }
   if (name === "book") renderBook();
   if (name === "scan") renderScanBar();
 }
@@ -68,11 +79,17 @@ let lastState = null;
 const queue = [];          // jobs waiting: { pageRef, run }
 let reading = null;        // the page being read now
 
-function setHint(text) { $("hint").textContent = text; }
+function setHint(text, isReady = false) {
+  motion.swapText($("hint"), text);
+  $("info").classList.toggle("ready", isReady);
+}
+let overlayView = null;
+let lastThumb = "";
 
 function renderScanBar() {
   const b = activeBook();
   $("bookName").textContent = b ? (b.title || b.authors || "Book") : "Add book";
+  $("infoBook").textContent = b ? (b.title || b.authors || "") : "";
   const n = db.captures.length;
   $("noteCount").textContent = n ? String(n) : "";
   renderQueue();
@@ -83,13 +100,14 @@ function renderQueue() {
   const done = session.filter((p) => p.state === "done" && p.kind !== "lines").length;
   const rows = session.filter((p) => p.kind === "lines").reduce((n, p) => n + p.ids.length, 0);
   const waiting = session.filter((p) => p.state === "reading" || p.state === "waiting").length;
-  const el = $("queue");
-  el.hidden = !session.length;
-  const parts = [];
-  if (done) parts.push(`${done} page${done === 1 ? "" : "s"} read`);
-  if (rows) parts.push(`${rows} row${rows === 1 ? "" : "s"}`);
-  if (waiting) parts.push(`reading ${waiting}…`);
-  el.textContent = parts.join(" · ") || "";
+  // The stack bottom left: the last page captured, with how many so far.
+  const n = done + rows;
+  const badge = $("stackCount");
+  if (badge.textContent !== String(n) && n) { badge.hidden = false; badge.textContent = String(n); motion.pop(badge); }
+  badge.hidden = !n;
+  if (lastThumb) $("stackImg").src = lastThumb;
+  $("reading").hidden = !waiting || mode === "line";
+  $("reading").textContent = waiting > 1 ? `Reading ${waiting}` : "Reading";
 }
 
 // Auto: when the page is steady, sharp enough and has highlights for about
@@ -103,30 +121,42 @@ let readySince = 0;
 function onLiveState(s) {
   lastState = s;
   if (current !== "scan") { readySince = 0; return; }
-  if (mode === "line") return onLineState(s);
+  if (mode === "line") { overlayView && overlayView.clear(); return onLineState(s); }
   const ready = s.highlights && s.steady && !s.dark;
-  $("shutter").classList.toggle("ready", ready);
+  overlayView && overlayView.update({ ...s, ready: ready && armed });
+  $("shutter").classList.toggle("ready", ready && armed);
   // Re-armed once the picture has changed enough since the last capture
   // (the page turned), counting all small movements together.
   moved += s.motion;
   if (moved > 60 || !s.highlights) armed = true;
-  if (s.dark) setHint("More light would help");
-  else if (!s.highlights) setHint(armed ? "Point at a highlighted page" : "Captured. Turn the page.");
-  else if (!s.steady) setHint("Hold still");
-  else if (auto && !armed) setHint("Captured. Turn the page.");
-  else setHint(auto ? "Hold still…" : "Highlights found. Tap to capture");
-  if (!auto || !ready || !armed) { readySince = 0; $("shutter").classList.remove("arming"); return; }
-  if (!readySince) { readySince = Date.now(); $("shutter").classList.add("arming"); return; }
+  const lines = s.bands ? s.bands.length : 0;
+  const found = `${lines} highlighted line${lines === 1 ? "" : "s"}`;
+  if (s.dark) setHint("Too dark. Tap the flash, or more light");
+  else if (!s.highlights) setHint(armed ? "Point at a highlighted page" : "Captured. Turn the page");
+  else if (!armed) setHint("Captured. Turn the page");
+  else if (!s.steady) setHint(`${found} · hold still`);
+  else setHint(auto ? `${found} · capturing` : `${found} · tap to capture`, true);
+  if (!auto || !ready || !armed) { readySince = 0; setProgress(0); return; }
+  if (!readySince) { readySince = Date.now(); spin(); return; }
   if (Date.now() - readySince > 600) {
     readySince = 0;
     armed = false;
-    $("shutter").classList.remove("arming");
+    setProgress(0);
     captureFromCamera();
   }
 }
 
+// The shutter ring fills while it gets ready to capture.
+function setProgress(p) { $("shutter").style.setProperty("--p", String(p)); }
+function spin() {
+  if (!readySince) return setProgress(0);
+  setProgress(Math.min(1, (Date.now() - readySince) / 600));
+  requestAnimationFrame(spin);
+}
+
 async function initCamera() {
   camera = startCamera({ video: $("video"), overlay: $("overlay"), onState: onLiveState });
+  overlayView = startOverlay($("overlay"), $("video"));
   try {
     const { width, height } = await camera.open();
     $("shutter").disabled = false;
@@ -283,13 +313,18 @@ function buzz() {
 
 function captured(thumbUrl) {
   click(); buzz();
+  if (thumbUrl) lastThumb = thumbUrl;
+  const sh = $("shutter"); sh.classList.remove("snap"); void sh.offsetWidth; sh.classList.add("snap");
+  motion.ripple(sh);
+  setTimeout(() => sh.classList.remove("snap"), 200);
+  overlayView && overlayView.clear();
   const f = $("flashOverlay"); f.classList.remove("go"); void f.offsetWidth; f.classList.add("go");
   if (thumbUrl) {
     const t = $("flyThumb");
     t.src = thumbUrl; t.hidden = false; t.classList.remove("go"); void t.offsetWidth; t.classList.add("go");
     setTimeout(() => { t.hidden = true; t.classList.remove("go"); }, 800);
   }
-  setTimeout(() => { const q = $("queue"); q.classList.remove("bump"); void q.offsetWidth; q.classList.add("bump"); }, 650);
+  setTimeout(() => { renderQueue(); const q = $("queue"); q.classList.remove("bump"); void q.offsetWidth; q.classList.add("bump"); }, 650);
 }
 
 // ---------- line mode ----------
@@ -413,10 +448,12 @@ function passageItem(c, toast, after) {
     <div class="links"><span class="mark ${esc(c.colour)}"></span><button data-act="copy">Copy</button><button data-act="remove">Remove</button></div>`;
   editable(li.querySelector(".quote"), c, after);
   li.querySelector('[data-act="copy"]').addEventListener("click", () => copyCaptures([c], toast));
-  li.querySelector('[data-act="remove"]').addEventListener("click", () => {
+  const remove = () => {
     db.captures = db.captures.filter((x) => x.id !== c.id); save();
     after && after();
-  });
+  };
+  li.querySelector('[data-act="remove"]').addEventListener("click", remove);
+  motion.swipeToRemove(li, remove);
   return li;
 }
 
@@ -502,7 +539,7 @@ function renderLayout() {
 
 let fixing = null;
 
-function closeFix() { $("fix").hidden = true; fixing = null; }
+function closeFix() { motion.closeCard($("fix")); fixing = null; }
 
 async function openFix(c, word, after) {
   const info = (unsureAt.get(c.id) || []).find((u) => u.text === word);
@@ -550,7 +587,7 @@ async function openFix(c, word, after) {
       after && after();
     },
   };
-  $("fix").hidden = false;
+  motion.openCard($("fix"));
 }
 
 // ---------- Google Doc ----------
@@ -730,6 +767,11 @@ function onBookInput() {
 // ---------- wiring ----------
 
 $("shutter").addEventListener("click", captureFromCamera);
+$("menuBtn").addEventListener("click", () => motion.openMenu($("menu")));
+$("menu").addEventListener("click", (e) => {
+  // a tap outside the card closes it; Book, All notes and Read photos close it too
+  if (e.target === $("menu") || e.target.closest("#toBook, #toNotes, #photosBtn")) motion.closeMenu($("menu"));
+});
 $("lineBtn").addEventListener("click", () => { if (mode === "line") commitRow(); setMode(mode === "line" ? "page" : "line"); });
 $("newRow").addEventListener("click", commitRow);
 $("sendDoc").addEventListener("click", () => sendToDoc(true));
@@ -744,7 +786,7 @@ $("gdocLink").addEventListener("change", async (e) => {
 $("gdocAuto").addEventListener("change", (e) => { db.gdoc = { ...(db.gdoc || {}), auto: e.target.checked }; save(); });
 $("gdocConnect").addEventListener("click", () => { save(); gdocs.signIn(); });
 const showReader = () => {
-  $("readerBtn").textContent = reader === "new" ? "New" : "Classic";
+  $("readerVal").textContent = reader === "new" ? "New" : "Classic";
   $("readerBtn").setAttribute("aria-pressed", String(reader === "new"));
 };
 showReader();
@@ -752,7 +794,7 @@ $("readerBtn").addEventListener("click", () => {
   reader = reader === "new" ? "classic" : "new";
   localStorage.setItem("marqit-reader", reader);
   showReader();
-  setHint(reader === "new" ? "New reader on (PaddleOCR). Each page shows which reader read it and how long it took." : "Classic reader on (Tesseract).");
+
 });
 $("autoBtn").setAttribute("aria-pressed", String(auto));
 $("autoBtn").addEventListener("click", () => {
@@ -786,15 +828,7 @@ $("torchBtn").addEventListener("click", async () => {
 }
 
 // Drag the notes drawer down to get back to the camera.
-{
-  let y0 = null;
-  const bar = $("result").querySelector(".bar");
-  bar.addEventListener("touchstart", (e) => { y0 = e.touches[0].clientY; }, { passive: true });
-  bar.addEventListener("touchend", (e) => {
-    if (y0 != null && e.changedTouches[0].clientY - y0 > 60) show("scan");
-    y0 = null;
-  });
-}
+motion.dragToClose($("result"), $("result").querySelector(".bar"), () => show("scan"));
 
 $("fixCancel").addEventListener("click", closeFix);
 $("fix").addEventListener("click", (e) => { if (e.target === $("fix")) closeFix(); });

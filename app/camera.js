@@ -5,7 +5,6 @@
 
 import { colourOf, flatten, paperSat } from "../extension/src/photo.js";
 
-const TINT = { yellow: [242, 194, 48], green: [70, 200, 110], pink: [240, 90, 150], orange: [245, 150, 60], blue: [80, 160, 240] };
 
 const GRID = 240;          // width of the small copy the live check looks at
 const TICK = 180;          // ms between live checks
@@ -21,7 +20,6 @@ export function startCamera({ video, overlay, onState }) {
   let stopped = false;
   const small = document.createElement("canvas");
   const sctx = small.getContext("2d", { willReadFrequently: true });
-  const octx = overlay.getContext("2d");
 
   async function open() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -45,7 +43,6 @@ export function startCamera({ video, overlay, onState }) {
     await new Promise((r) => (video.videoWidth ? r() : video.addEventListener("loadedmetadata", r, { once: true })));
     const w = video.videoWidth, h = video.videoHeight;
     small.width = GRID; small.height = Math.round((GRID * h) / w);
-    overlay.width = small.width; overlay.height = small.height;
     timer = setInterval(tick, TICK);
     return { width: w, height: h, torch: !!caps.torch, zoom: caps.zoom || null };
   }
@@ -65,16 +62,27 @@ export function startCamera({ video, overlay, onState }) {
     // evened out, so warm or dim light doesn't look like highlighter.
     const even = flatten(sctx.getImageData(0, 0, W, H), W, H);
     const e = even.data;
-    const minSat = Math.max(0.28, paperSat(even, W, H));
-    const out = octx.createImageData(W, H);
-    const o = out.data;
+    // Highlighter on a dim page is pale (often only 10% colour), so judge
+    // colour on a softened copy: specks of colour around letters average
+    // out, a stroke of highlighter stays. Shadows and the desk (much darker
+    // than the page) never count.
+    const minSat = Math.max(0.075, paperSat(even, W, H) * 1.8);
+    const soft = new Uint8ClampedArray(W * H * 4);
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      const o = (y * W + x) * 4;
+      for (let c = 0; c < 3; c++) {
+        let t = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) t += e[o + (dy * W + dx) * 4 + c];
+        soft[o + c] = t / 9;
+      }
+    }
+    const mask = new Uint8Array(W * H);
     let marked = 0;
     for (let p = 0, i = 0; p < W * H; p++, i += 4) {
-      const c = colourOf(e[i], e[i + 1], e[i + 2], minSat);
-      if (c) { const t = TINT[c]; o[i] = t[0]; o[i + 1] = t[1]; o[i + 2] = t[2]; o[i + 3] = 140; marked++; }
+      if (grey[p] < light * 0.6) continue;
+      if (colourOf(soft[i], soft[i + 1], soft[i + 2], minSat)) { mask[p] = 1; marked++; }
     }
-    octx.putImageData(out, 0, 0);
-
+    const bands = bandsOf(mask, W, H);
     // Movement, judged on a very small, blurred copy (about 30 px across),
     // so the normal shake of a hand holding a phone doesn't count; moving
     // to another page or line does.
@@ -89,8 +97,15 @@ export function startCamera({ video, overlay, onState }) {
     }
     prevTiny = tiny;
     prev = grey;
+    // Sharpness of the middle (the same measure the capture uses), on the small copy.
+    let edge = 0;
+    for (let y = H >> 2; y < (3 * H) >> 2; y += 2) for (let x = W >> 2; x < (3 * W) >> 2; x += 2) {
+      const p = y * W + x; edge += Math.abs(grey[p] - grey[p + 1]) + Math.abs(grey[p] - grey[p + W]);
+    }
+    const sharp = edge / ((W * H) / 16);
     onState({
-      highlights: marked / (W * H) > 0.004,
+      bands, grid: { w: W, h: H }, sharp,
+      highlights: marked / (W * H) > 0.004 && bands.length > 0,
       steady: motion < 7,
       dark: light < 70,
       motion,
@@ -137,7 +152,7 @@ export function startCamera({ video, overlay, onState }) {
   }
 
   function pause(on) {
-    if (on) { clearInterval(timer); timer = null; octx.clearRect(0, 0, overlay.width, overlay.height); }
+    if (on) { clearInterval(timer); timer = null; }
     else if (!timer && stream) timer = setInterval(tick, TICK);
   }
 
@@ -180,4 +195,61 @@ export function startCamera({ video, overlay, onState }) {
   }
 
   return { open, capture, pause, stop, setTorch, setZoom, info };
+}
+
+// Highlighted stretches in the small copy, as level bands: runs of colour
+// in each row, joined with the runs just above and below them.
+function bandsOf(mask, W, H) {
+  const bands = [];
+  let open = [];
+  for (let y = 0; y < H; y++) {
+    const runs = [];
+    let x = 0;
+    while (x < W) {
+      if (!mask[y * W + x]) { x++; continue; }
+      let e = x, gap = 0;
+      for (let j = x + 1; j < W; j++) { if (mask[y * W + j]) { e = j; gap = 0; } else if (++gap > 3) break; }
+      if (e - x >= 5) runs.push({ x0: x, x1: e });
+      x = e + 1;
+    }
+    const next = [];
+    for (const r of runs) {
+      const b = open.find((o) => r.x0 <= o.x1 + 2 && r.x1 >= o.x0 - 2);
+      if (b) { b.x0 = Math.min(b.x0, r.x0); b.x1 = Math.max(b.x1, r.x1); b.y1 = y; if (!next.includes(b)) next.push(b); }
+      else { const nb = { x0: r.x0, x1: r.x1, y0: y, y1: y }; bands.push(nb); next.push(nb); }
+    }
+    open = next;
+  }
+  // Highlights on lines next to each other touch: split a tall band where
+  // the colour thins out between two lines, so each line gets its own.
+  const out = [];
+  for (const b of bands) {
+    if (b.y1 - b.y0 < 9) { out.push(b); continue; }
+    const rows = [];
+    for (let y = b.y0; y <= b.y1; y++) { let n = 0; for (let x = b.x0; x <= b.x1; x++) n += mask[y * W + x]; rows.push(n); }
+    const top = Math.max(...rows);
+    let start = 0;
+    const cut = (s, e) => {
+      if (e - s < 2) return;
+      let x0 = W, x1 = -1;
+      for (let y = b.y0 + s; y <= b.y0 + e; y++) for (let x = b.x0; x <= b.x1; x++) if (mask[y * W + x]) { if (x < x0) x0 = x; if (x > x1) x1 = x; }
+      if (x1 > x0) out.push({ x0, x1, y0: b.y0 + s, y1: b.y0 + e });
+    };
+    for (let i = 2; i < rows.length - 2; i++) {
+      const lowest = rows[i] <= rows[i - 1] && rows[i] <= rows[i + 1];
+      if (lowest && rows[i] < top * 0.6 && i - start >= 4) { cut(start, i - 1); start = i + 1; }
+    }
+    cut(start, rows.length - 1);
+  }
+  // Still taller than two lines: cut it evenly by the height of a line.
+  const hs = out.filter((b) => b.y1 - b.y0 >= 3 && b.y1 - b.y0 < 11).map((b) => b.y1 - b.y0 + 1).sort((a, b) => a - b);
+  const pitch = hs.length ? hs[hs.length >> 1] + 1 : 8;
+  const fin = [];
+  for (const b of out) {
+    const h = b.y1 - b.y0 + 1, n = Math.floor(h / pitch + 0.25);
+    if (b.x1 - b.x0 < h * 1.5) continue;   // a block of colour (a tab, a sticker), not lines
+    if (n < 2) { fin.push(b); continue; }
+    for (let k = 0; k < n; k++) fin.push({ x0: b.x0, x1: b.x1, y0: Math.round(b.y0 + (k * h) / n), y1: Math.round(b.y0 + ((k + 1) * h) / n) - 1 });
+  }
+  return fin.filter((b) => b.y1 - b.y0 >= 1 && b.x1 - b.x0 >= 16 && b.y1 - b.y0 <= (b.x1 - b.x0));
 }
