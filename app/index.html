@@ -21,7 +21,7 @@
     <canvas id="overlay"></canvas>
     <img id="still" alt="" hidden>
     <header class="bar top">
-      <span class="wordmark">marqit <small id="version" class="version">0.10.1</small></span>
+      <span class="wordmark">marqit <small id="version" class="version">0.10.2</small></span>
       <span class="tools">
         <button id="torchBtn" class="iconbtn" aria-pressed="false" aria-label="Flash">
           <svg viewBox="0 0 24 24" width="22" height="22"><path d="M13 2 4 14h7l-1 8 9-12h-7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
@@ -154,6 +154,7 @@
         <label>Link to your document<input id="gdocLink" placeholder="https://docs.google.com/document/d/…" autocomplete="off" inputmode="url"></label>
         <button id="gdocConnect" class="btn primary">Connect Google</button>
         <button class="mrow light" id="gdocAutoRow" aria-pressed="true"><span>Send each page as soon as it is read</span><span class="sw"></span></button>
+        <button class="mrow light" id="gdocPhotosRow" aria-pressed="true"><span>Photos at the bottom of the doc, to check against</span><span class="sw"></span></button>
         <button id="gdocSendNow" class="btn">Send now</button>
         <p class="small muted" id="gdocWhere">New notes are added at the very end of the document. <a id="gdocOpen" href="#" target="_blank" rel="noopener">Open it</a></p>
         <button id="gdocAgain" class="btn">Send this session again</button>

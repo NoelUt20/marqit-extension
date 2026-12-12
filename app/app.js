@@ -44,7 +44,7 @@ async function readInWorker(msg, transfer, onProgress, fallback) {
 import { formatCitation, hasSource } from "../extension/src/citation.js";
 import { blocks, buildDoc, buildParas } from "./notes.js";
 import * as gdocs from "./gdocs.js";
-import { putImage, getImage, toJpeg } from "./images.js";
+import { putImage, getImage, dropImage, toJpeg } from "./images.js";
 import { startCamera } from "./camera.js";
 import { startOverlay } from "./overlay.js";
 import * as motion from "./motion.js";
@@ -269,6 +269,29 @@ const keepSession = () => sessionStorage.setItem("marqit-session", JSON.stringif
 
 const pictures = new Map(); // entry id -> the picture that was read (kept while the app is open)
 
+// Photos for checking: every page photo and every line the bar read is
+// kept on the phone (IndexedDB) until it has gone into the photos section
+// at the bottom of the Google Doc. db.checks: [{ id, kind, page, at, label }]
+const photosOn = () => !!(gdocOn() && db.gdoc.photos !== false);
+const hhmm = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+async function keepCheck(kind, canvasOrBlob, page, label) {
+  if (!photosOn() || !canvasOrBlob) return;
+  try {
+    let cv = canvasOrBlob;
+    if (!(cv instanceof HTMLCanvasElement)) {
+      const bm = await createImageBitmap(canvasOrBlob);
+      cv = document.createElement("canvas"); cv.width = bm.width; cv.height = bm.height;
+      cv.getContext("2d").drawImage(bm, 0, 0); bm.close && bm.close();
+    }
+    const blob = await toJpeg(cv, kind === "line" ? 1400 : 1600);
+    const id = "chk-" + uid();
+    await putImage(id, blob);
+    db.checks = [...(db.checks || []), { id, kind, page: page || "", at: Date.now(), label }];
+    save();
+  } catch (e) { console.error("photo for checking not kept", e); }
+}
+const firstWords = (t) => { const w = String(t || "").split(/\s+/).slice(0, 6).join(" "); return w.length < String(t || "").length ? `${w} …` : w; };
+
 function enqueue(run, picture) {
   const entry = { id: uid(), state: "waiting", page: "", ids: [], book: db.activeBook };
   if (picture) pictures.set(entry.id, picture);
@@ -301,6 +324,12 @@ async function pump() {
     job.entry.fellBack = !!r.fellBack;
     keepPage(job.entry, r);
     job.entry.state = "done";
+    if (photosOn() && pictures.has(job.entry.id)) {
+      const caps = job.entry.ids.map(capById).filter((c) => c && !c.isHeading);
+      const n = caps.length;
+      await keepCheck("page", await pictures.get(job.entry.id), job.entry.page,
+        `${job.entry.page ? `s. ${job.entry.page}` : "Page"} · page photo · ${n} highlight${n === 1 ? "" : "s"}${n ? `, first: “${firstWords(caps[0].text)}”` : ""} · ${hhmm(Date.now())}`);
+    }
     autoSend();
   } catch (e) {
     console.error(e);
@@ -460,7 +489,7 @@ function captured(thumbUrl) {
 // too. "New row" puts the row in the notes and starts a fresh one.
 
 let mode = localStorage.getItem("marqit-mode") === "line" ? "line" : "page";
-let row = "", rowColour = null, lineBusy = false;
+let row = "", rowColour = null, lineBusy = false, rowShots = [];
 
 function setMode(m) {
   mode = m;
@@ -496,10 +525,19 @@ async function captureLine() {
   const video = $("video");
   try {
     const r = barInFrame(video, $("lineBar"));
+    // the line as the camera saw it, with a little of the lines around it
+    let shot = null;
+    if (photosOn()) {
+      const vw = video.videoWidth, vh = video.videoHeight, pad = r.h * 0.75;
+      const y0 = Math.max(0, r.y - pad), y1 = Math.min(vh, r.y + r.h + pad), x0 = Math.max(0, r.x), x1 = Math.min(vw, r.x + r.w);
+      shot = document.createElement("canvas"); shot.width = Math.round(x1 - x0); shot.height = Math.round(y1 - y0);
+      shot.getContext("2d").drawImage(video, x0, y0, x1 - x0, y1 - y0, 0, 0, shot.width, shot.height);
+    }
     const res = await serial(() => readLine(video, r));
     if (res.text.replace(/[^\p{L}\p{N}]/gu, "").length >= 2) {
       row = appendLine(row, res.text);
       rowColour = rowColour || res.colour;
+      if (shot) rowShots.push({ shot, text: res.text });
       $("lineText").textContent = row;
       $("lineRow").hidden = false;
       $("lineBar").classList.add("hit");
@@ -527,7 +565,11 @@ function commitRow() {
   db.captures.push(c);
   entry.ids.push(c.id);
   save();
-  autoSend();
+  const shots = rowShots; rowShots = [];
+  (async () => {
+    for (const s of shots) await keepCheck("line", s.shot, entry.page, `${entry.page ? `s. ${entry.page}` : "Line"} · line · “${firstWords(s.text)}” · ${hhmm(Date.now())}`);
+    autoSend();
+  })();
   row = ""; rowColour = null;
   $("lineText").textContent = "";
   $("lineRow").hidden = true;
@@ -770,7 +812,8 @@ async function sendToDoc(fromTap = false, again = false) {
   // didn't turn up in the doc)
   const caps = again ? db.captures.filter((c) => inSession.has(c.id))
     : db.captures.filter((c) => !c.sent && (inSession.has(c.id) || c.at >= (db.gdoc.since || 0)));
-  if (!caps.length) {
+  const checks = photosOn() ? (db.checks || []).slice() : [];
+  if (!caps.length && !checks.length) {
     if (fromTap) {
       $("toast").textContent = `Already sent. New notes go at the very end of ${docName()}.`;
       docNote(`Already in ${docName()}, at the end · tap to open`, false, openDoc, 6000);
@@ -804,15 +847,15 @@ async function sendToDoc(fromTap = false, again = false) {
         ups.push({ p, up });
         p.image = up.uris[0];
       }
-      try { await gdocs.append(db.gdoc.id, paras); }
+      try { await gdocs.appendNotes(db.gdoc.id, paras); }
       catch (e) {
         if (!ups.length || e.signin || e.status === 404) throw e;
         // Docs couldn't open the picture at the first address: the second, then a link
-        try { for (const { p, up } of ups) p.image = up.uris[1]; await gdocs.append(db.gdoc.id, paras); }
+        try { for (const { p, up } of ups) p.image = up.uris[1]; await gdocs.appendNotes(db.gdoc.id, paras); }
         catch (e2) {
           if (e2.signin) throw e2;
           for (const { p, up } of ups) { p.image = null; p.text = `Picture: ${up.link}`; up.keep = true; }
-          await gdocs.append(db.gdoc.id, paras);
+          await gdocs.appendNotes(db.gdoc.id, paras);
         }
       }
     } finally {
@@ -822,6 +865,10 @@ async function sendToDoc(fromTap = false, again = false) {
     db.gdoc.heads = [...new Set([...(db.gdoc.heads || []), ...seen])].slice(-300);
     for (const c of caps) c.sent = true;
     save();
+    if (checks.length) {
+      docNote(`Adding ${checks.length} photo${checks.length === 1 ? "" : "s"} to check against…`);
+      await sendChecks(checks);
+    }
     $("sendDoc").textContent = "Send to Doc";
     $("toast").textContent = `Added at the end of ${docName()}.`;
     setTimeout(() => { $("toast").textContent = ""; }, 3500);
@@ -842,6 +889,40 @@ async function sendToDoc(fromTap = false, again = false) {
   }
 }
 
+// The photos section at the bottom of the doc: each photo with a grey line
+// saying which page and which highlight it is, through Drive like the
+// picture button.
+async function sendChecks(checks) {
+  const paras = [], ups = [], done = [];
+  try {
+    for (const k of checks) {
+      const blob = await getImage(k.id);
+      done.push(k);
+      if (!blob) continue;
+      const up = await gdocs.uploadImage(blob, `marqit ${k.kind} ${k.page || ""}.jpg`);
+      const img = { text: "", image: up.uris[0] };
+      ups.push({ p: img, up });
+      paras.push({ text: k.label, small: true }, img);
+    }
+    try { await gdocs.appendPhotos(db.gdoc.id, paras); }
+    catch (e) {
+      if (!ups.length || e.signin || e.status === 404) throw e;
+      try { for (const { p, up } of ups) p.image = up.uris[1]; await gdocs.appendPhotos(db.gdoc.id, paras); }
+      catch (e2) {
+        if (e2.signin) throw e2;
+        for (const { p, up } of ups) { p.image = null; p.text = `Photo: ${up.link}`; up.keep = true; }
+        await gdocs.appendPhotos(db.gdoc.id, paras);
+      }
+    }
+    const ids = new Set(done.map((k) => k.id));
+    db.checks = (db.checks || []).filter((k) => !ids.has(k.id));
+    save();
+    for (const k of done) dropImage(k.id).catch(() => {});
+  } finally {
+    for (const { up } of ups) up.keep ? up.revoke() : up.remove();
+  }
+}
+
 function renderGdoc() {
   const box = $("gdocState");
   if (!gdocs.ready()) {
@@ -852,7 +933,8 @@ function renderGdoc() {
   const g = db.gdoc || {};
   $("gdocLink").value = g.link || "";
   $("gdocAutoRow").setAttribute("aria-pressed", String(g.auto !== false));
-  $("gdocAutoRow").hidden = $("gdocSendNow").hidden = $("gdocWhere").hidden = $("gdocAgain").hidden = !g.id;
+  $("gdocPhotosRow").setAttribute("aria-pressed", String(g.photos !== false));
+  $("gdocPhotosRow").hidden = $("gdocAutoRow").hidden = $("gdocSendNow").hidden = $("gdocWhere").hidden = $("gdocAgain").hidden = !g.id;
   if (g.id) $("gdocOpen").href = `https://docs.google.com/document/d/${g.id}/edit`;
   const signed = !!gdocs.token();
   box.textContent = g.id
@@ -994,6 +1076,13 @@ $("gdocLink").addEventListener("change", async (e) => {
 });
 $("gdocAutoRow").addEventListener("click", () => { db.gdoc = { ...(db.gdoc || {}), auto: !(db.gdoc && db.gdoc.auto === false) ? false : true }; save(); renderGdoc(); });
 $("gdocSendNow").addEventListener("click", () => sendToDoc(true));
+$("gdocPhotosRow").addEventListener("click", () => {
+  const on = !(db.gdoc && db.gdoc.photos === false);
+  db.gdoc = { ...(db.gdoc || {}), photos: !on };
+  // switched off: the photos waiting on the phone are let go
+  if (on) { for (const k of db.checks || []) dropImage(k.id).catch(() => {}); db.checks = []; }
+  save(); renderGdoc();
+});
 $("gdocAgain").addEventListener("click", () => sendToDoc(true, true));
 $("toDoc").addEventListener("click", () => show("doc"));
 $("docBack").addEventListener("click", () => { renderScanBar(); show("scan"); });

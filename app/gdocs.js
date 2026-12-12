@@ -121,14 +121,50 @@ const pt = (n) => ({ magnitude: Math.round(n * 100) / 100, unit: "PT" });
 const rgb = (hex) => { const n = parseInt(hex.slice(1), 16); return { color: { rgbColor: { red: (n >> 16) / 255, green: ((n >> 8) & 255) / 255, blue: (n & 255) / 255 } } }; };
 const HEAD = { 1: { size: 16, above: 18 }, 2: { size: 13, above: 12 }, 3: { size: 11, above: 12 } };
 
-export async function append(id, paras) {
-  if (!paras.length) return;
-  const doc = await api(`${id}?fields=body(content(endIndex))`);
+// The heading of the photos section at the bottom of the doc. Notes go in
+// just above it, so the photos stay last.
+export const PHOTOS = "Captures (marqit)";
+
+async function photosAt(id) {
+  const doc = await api(`${id}?fields=body(content(startIndex,endIndex,paragraph(elements(textRun(content)))))`);
   const content = doc.body.content || [];
-  const end = content.length ? content[content.length - 1].endIndex - 1 : 1;
-  const text = "\n" + paras.map((p) => p.text).join("\n");
-  const requests = [{ insertText: { location: { index: end }, text } }], images = [];
-  let at = end + 1;
+  let at = null;
+  for (const el of content) {
+    if (!el.paragraph) continue;
+    const t = (el.paragraph.elements || []).map((e) => (e.textRun && e.textRun.content) || "").join("").trim();
+    if (t === PHOTOS) at = el.startIndex;
+  }
+  return { at, end: content.length ? content[content.length - 1].endIndex - 1 : 1 };
+}
+
+// Notes: at the end of the doc, or just above the photos section.
+export async function appendNotes(id, paras) {
+  if (!paras.length) return;
+  const { at, end } = await photosAt(id);
+  return at == null ? append(id, paras, { end }) : append(id, paras, { before: at });
+}
+
+// Photos to check against: at the very end, under their own heading.
+export async function appendPhotos(id, paras) {
+  if (!paras.length) return;
+  const { at, end } = await photosAt(id);
+  if (at == null) paras = [{ text: PHOTOS, style: "HEADING_1" }, { text: "The photos marqit read, to check the notes against. New notes go in above this heading.", small: true }, ...paras];
+  return append(id, paras, { end });
+}
+
+export async function append(id, paras, where = {}) {
+  if (!paras.length) return;
+  let end = where.end;
+  if (where.before == null && end == null) {
+    const doc = await api(`${id}?fields=body(content(endIndex))`);
+    const content = doc.body.content || [];
+    end = content.length ? content[content.length - 1].endIndex - 1 : 1;
+  }
+  // before a heading: the new paragraphs go in front of it, each with its own end
+  const mid = where.before != null;
+  const text = mid ? paras.map((p) => p.text).join("\n") + "\n" : "\n" + paras.map((p) => p.text).join("\n");
+  const requests = [{ insertText: { location: { index: mid ? where.before : end }, text } }], images = [];
+  let at = mid ? where.before : end + 1;
   for (const p of paras) {
     const range = { startIndex: at, endIndex: at + p.text.length + 1 };
     const plain = { startIndex: at, endIndex: at + p.text.length };
@@ -157,7 +193,7 @@ export async function append(id, paras) {
     };
     // the whole paragraph, its end included: a list marker takes its look from there
     // (not the doc's very last newline, which Docs keeps to itself)
-    const last = p === paras[paras.length - 1];
+    const last = !mid && p === paras[paras.length - 1];
     const tr = last ? plain : range;
     if (tr.endIndex > tr.startIndex) requests.push({ updateTextStyle: { range: tr, textStyle: text, fields: "weightedFontFamily,fontSize,foregroundColor,bold,italic" } });
     if (p.bullet && !last) requests.push({ updateTextStyle: { range: { startIndex: at + p.text.length, endIndex: at + p.text.length + 1 }, textStyle: { foregroundColor: rgb("#101E52") }, fields: "foregroundColor" } });
