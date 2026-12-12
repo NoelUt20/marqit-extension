@@ -1,7 +1,7 @@
 // Keeps marqit working offline. The newest version always wins: every file
 // is fetched fresh when there is a connection (bypassing the browser's own
 // cache), and the stored copy is used only when offline.
-const VERSION = "0.6";
+const VERSION = "0.7";
 const CACHE = `marqit-app-${VERSION}`;
 
 self.addEventListener("install", () => self.skipWaiting());

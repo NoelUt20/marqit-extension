@@ -17,6 +17,7 @@ export function startCamera({ video, overlay, onState }) {
   let digital = 1;   // zoom done by cropping, where the camera can't zoom itself
   let timer = null;
   let prev = null;
+  let prevTiny = null;
   let stopped = false;
   const small = document.createElement("canvas");
   const sctx = small.getContext("2d", { willReadFrequently: true });
@@ -74,16 +75,23 @@ export function startCamera({ video, overlay, onState }) {
     }
     octx.putImageData(out, 0, 0);
 
+    // Movement, judged on a very small, blurred copy (about 30 px across),
+    // so the normal shake of a hand holding a phone doesn't count; moving
+    // to another page or line does.
+    const B = 8, bw = Math.floor(W / B), bh = Math.floor(H / B);
+    const tiny = new Float32Array(bw * bh);
+    for (let y = 0; y < bh * B; y++) for (let x = 0; x < bw * B; x++) tiny[((y / B) | 0) * bw + ((x / B) | 0)] += grey[y * W + x] / (B * B);
     let motion = 0;
-    if (prev) {
+    if (prevTiny) {
       let diff = 0;
-      for (let p = 0; p < grey.length; p += 3) diff += Math.abs(grey[p] - prev[p]);
-      motion = diff / (grey.length / 3);
+      for (let p = 0; p < tiny.length; p++) diff += Math.abs(tiny[p] - prevTiny[p]);
+      motion = diff / tiny.length;
     }
+    prevTiny = tiny;
     prev = grey;
     onState({
       highlights: marked / (W * H) > 0.004,
-      steady: motion < 6,
+      steady: motion < 7,
       dark: light < 70,
       motion,
     });
@@ -139,9 +147,23 @@ export function startCamera({ video, overlay, onState }) {
     if (stream) stream.getTracks().forEach((t) => t.stop());
   }
 
+  // The flash. Safari only allows it on some iPhones and versions; then it
+  // says so through the camera's capabilities.
   async function setTorch(on) {
-    if (!track || !caps.torch) return false;
-    try { await track.applyConstraints({ advanced: [{ torch: !!on }] }); return true; } catch { return false; }
+    if (!track) return false;
+    for (const c of [{ torch: !!on }, { advanced: [{ torch: !!on }] }]) {
+      try {
+        await track.applyConstraints(c);
+        const st = track.getSettings ? track.getSettings() : {};
+        if (st.torch === !!on || caps.torch) return true;
+      } catch { /* try the other form */ }
+    }
+    return false;
+  }
+
+  function info() {
+    const st = track && track.getSettings ? track.getSettings() : {};
+    return { width: video.videoWidth, height: video.videoHeight, torch: !!caps.torch, zoom: caps.zoom ? `${caps.zoom.min}–${caps.zoom.max}` : "no", label: track ? track.label : "", focus: st.focusMode || "" };
   }
 
   // Zoom: the camera's own where it has one, otherwise by cropping (the
@@ -157,5 +179,5 @@ export function startCamera({ video, overlay, onState }) {
     return digital;
   }
 
-  return { open, capture, pause, stop, setTorch, setZoom };
+  return { open, capture, pause, stop, setTorch, setZoom, info };
 }

@@ -21,16 +21,19 @@
     <canvas id="overlay"></canvas>
     <img id="still" alt="" hidden>
     <header class="bar top">
-      <span class="wordmark">marqit <small id="version" class="version">0.6</small></span>
+      <span class="wordmark">marqit <small id="version" class="version">0.7</small></span>
       <span class="tools">
         <button id="lineBtn" class="plain chip" aria-pressed="false">Line</button>
         <button id="autoBtn" class="plain chip" aria-pressed="true">Auto</button>
-        <button id="torchBtn" class="plain chip" aria-pressed="false" hidden>Light</button>
+        <button id="torchBtn" class="plain chip" aria-pressed="false">Light</button>
         <button id="toNotes" class="plain">Notes <span id="noteCount" class="muted"></span></button>
       </span>
     </header>
     <p id="hint" class="hint">Starting the camera…</p>
     <p id="zoomLabel" class="zoomlabel" hidden></p>
+    <div id="flashOverlay" class="flashov"></div>
+    <img id="flyThumb" class="fly" alt="" hidden>
+    <label id="hapticLabel" class="haptic" aria-hidden="true"><input type="checkbox" switch id="hapticSwitch" tabindex="-1"></label>
     <div id="lineBar" class="linebar" hidden></div>
     <div id="lineRow" class="linerow" hidden><p id="lineText" class="serif"></p></div>
     <div id="noCamera" class="nocam" hidden>
@@ -118,6 +121,7 @@
       <h3 class="list-head">Your books</h3>
       <ul id="bookList" class="books"></ul>
       <p class="muted small">Everything stays on this phone. Nothing is uploaded.</p>
+      <p id="camInfo" class="muted small"></p>
     </div>
   </section>
 

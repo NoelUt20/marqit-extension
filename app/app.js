@@ -95,6 +95,7 @@ function renderQueue() {
 // picture to change (the page turned) before it captures again.
 let auto = localStorage.getItem("marqit-auto") !== "off";
 let armed = true;
+let moved = 0;   // movement since the last capture
 let readySince = 0;
 
 function onLiveState(s) {
@@ -103,7 +104,10 @@ function onLiveState(s) {
   if (mode === "line") return onLineState(s);
   const ready = s.highlights && s.steady && !s.dark;
   $("shutter").classList.toggle("ready", ready);
-  if (s.motion > 14 || !s.highlights) armed = true;
+  // Re-armed once the picture has changed enough since the last capture
+  // (the page turned), counting all small movements together.
+  moved += s.motion;
+  if (moved > 60 || !s.highlights) armed = true;
   if (s.dark) setHint("More light would help");
   else if (!s.highlights) setHint(armed ? "Point at a highlighted page" : "Captured. Turn the page.");
   else if (!s.steady) setHint("Hold still");
@@ -111,7 +115,7 @@ function onLiveState(s) {
   else setHint(auto ? "Hold still…" : "Highlights found. Tap to capture");
   if (!auto || !ready || !armed) { readySince = 0; $("shutter").classList.remove("arming"); return; }
   if (!readySince) { readySince = Date.now(); $("shutter").classList.add("arming"); return; }
-  if (Date.now() - readySince > 700) {
+  if (Date.now() - readySince > 600) {
     readySince = 0;
     armed = false;
     $("shutter").classList.remove("arming");
@@ -122,9 +126,8 @@ function onLiveState(s) {
 async function initCamera() {
   camera = startCamera({ video: $("video"), overlay: $("overlay"), onState: onLiveState });
   try {
-    const { width, height, torch } = await camera.open();
+    const { width, height } = await camera.open();
     $("shutter").disabled = false;
-    $("torchBtn").hidden = !torch;
     setHint("Point at a highlighted page");
     if (Math.max(width, height) < 1800) setHint("Tip: for small print, Photos → Take Photo gives a sharper picture.");
   } catch (e) {
@@ -149,8 +152,11 @@ let session = [];
 try { session = JSON.parse(sessionStorage.getItem("marqit-session") || "[]").filter((p) => p.state === "done"); } catch { session = []; }
 const keepSession = () => sessionStorage.setItem("marqit-session", JSON.stringify(session.filter((p) => p.state === "done")));
 
-function enqueue(run) {
+const pictures = new Map(); // entry id -> the picture that was read (kept while the app is open)
+
+function enqueue(run, picture) {
   const entry = { id: uid(), state: "waiting", page: "", ids: [], book: db.activeBook };
+  if (picture) pictures.set(entry.id, picture);
   session.push(entry);
   queue.push({ entry, run });
   renderQueue();
@@ -207,18 +213,57 @@ function keepPage(entry, r) {
 
 async function captureFromCamera() {
   if (!camera) return;
+  moved = 0;
   if (mode === "line") return captureLine();
   armed = false;
   $("shutter").disabled = true;
   const shot = await camera.capture();
   $("shutter").disabled = false;
-  $("scan").classList.remove("flash"); void $("scan").offsetWidth; $("scan").classList.add("flash");
+  captured(shot.canvas.toDataURL("image/jpeg", 0.5));
   setHint("Captured. Turn the page.");
-  enqueue((onProgress) => readCanvas(shot.ctx, shot.w, shot.h, { bands: true, onProgress }));
+  const pic = new Promise((res) => shot.canvas.toBlob(res, "image/jpeg", 0.92));
+  enqueue((onProgress) => readCanvas(shot.ctx, shot.w, shot.h, { bands: true, onProgress }), pic);
 }
 
 function readFiles(files) {
-  for (const f of [...files]) enqueue((onProgress) => readPhoto(f, { onProgress }));
+  for (const f of [...files]) enqueue((onProgress) => readPhoto(f, { onProgress }), Promise.resolve(f));
+}
+
+// ---------- capture feedback ----------
+//
+// Unmistakable: a white flash, a click, a tap of the phone (where iOS
+// allows it), the picture shrinking into the counter, and the counter
+// jumping.
+
+let audio = null;
+function click() {
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === "suspended") audio.resume();
+    const t = audio.currentTime, o = audio.createOscillator(), g = audio.createGain();
+    o.type = "square"; o.frequency.setValueAtTime(1800, t); o.frequency.exponentialRampToValueAtTime(400, t + 0.05);
+    g.gain.setValueAtTime(0.15, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
+    o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.09);
+  } catch { /* no sound */ }
+}
+// Wake the sound on the first touch (iOS only plays sound after one).
+document.addEventListener("touchend", () => { try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {} }, { once: true });
+
+function buzz() {
+  if (navigator.vibrate) { navigator.vibrate(40); return; }
+  // iOS 18: a switch toggled through its label gives a light tap.
+  try { $("hapticLabel").click(); } catch {}
+}
+
+function captured(thumbUrl) {
+  click(); buzz();
+  const f = $("flashOverlay"); f.classList.remove("go"); void f.offsetWidth; f.classList.add("go");
+  if (thumbUrl) {
+    const t = $("flyThumb");
+    t.src = thumbUrl; t.hidden = false; t.classList.remove("go"); void t.offsetWidth; t.classList.add("go");
+    setTimeout(() => { t.hidden = true; t.classList.remove("go"); }, 800);
+  }
+  setTimeout(() => { const q = $("queue"); q.classList.remove("bump"); void q.offsetWidth; q.classList.add("bump"); }, 650);
 }
 
 // ---------- line mode ----------
@@ -244,7 +289,8 @@ function setMode(m) {
 }
 
 function onLineState(s) {
-  if (s.motion > 8) armed = true;
+  moved += s.motion;
+  if (moved > 12) armed = true;
   const ready = s.steady && !s.dark && !lineBusy;
   $("shutter").classList.toggle("ready", ready);
   if (s.dark) setHint("More light would help");
@@ -258,7 +304,7 @@ function onLineState(s) {
 
 async function captureLine() {
   if (!camera || lineBusy) return;
-  armed = false; lineBusy = true;
+  armed = false; lineBusy = true; moved = 0;
   const video = $("video");
   try {
     const r = barInFrame(video, $("lineBar"));
@@ -269,9 +315,10 @@ async function captureLine() {
       $("lineText").textContent = row;
       $("lineRow").hidden = false;
       $("lineBar").classList.add("hit");
+      captured(null);
       setTimeout(() => $("lineBar").classList.remove("hit"), 450);
     } else {
-      setHint("Couldn’t read that line. Hold the bar over it again.");
+      setHint("Couldn’t read that line. Hold the phone a little further away so it’s sharp, then pinch to zoom.");
       armed = true;
     }
   } finally { lineBusy = false; }
@@ -393,7 +440,15 @@ function renderSession() {
     const head = document.createElement("div");
     head.className = "pagehead";
     if (pg.state === "done") {
-      head.innerHTML = `<span>Page <input class="page" inputmode="numeric" placeholder="–" aria-label="Page number" value="${esc(pg.page)}"></span>`;
+      head.innerHTML = `<span>Page <input class="page" inputmode="numeric" placeholder="–" aria-label="Page number" value="${esc(pg.page)}"></span>${pictures.has(pg.id) ? '<button class="plain small savepic" style="text-decoration:underline;font-size:13px">Save picture</button>' : ""}`;
+      const sp = head.querySelector(".savepic");
+      if (sp) sp.addEventListener("click", async () => {
+        // The exact picture marqit read, to send along when something came out wrong.
+        const blob = await pictures.get(pg.id);
+        const file = new File([blob], `marqit-page-${pg.page || "x"}.jpg`, { type: "image/jpeg" });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch {} }
+        else { const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); }
+      });
       head.querySelector("input").addEventListener("change", (e) => {
         pg.page = e.target.value.trim();
         for (const id of pg.ids) { const c = capById(id); if (c) c.page = pg.page; }
@@ -600,6 +655,10 @@ function renderNotes() {
 
 function renderBook() {
   renderGdoc();
+  if (camera && camera.info) {
+    const i = camera.info();
+    $("camInfo").textContent = `Camera: ${i.width}×${i.height}, flash ${i.torch ? "yes" : "no"}, zoom ${i.zoom}${i.label ? `, ${i.label}` : ""}. Version ${$("version").textContent}.`;
+  }
   const b = activeBook();
   const f = $("bookForm");
   for (const k of ["title", "authors", "year", "edition", "publisher"]) f.elements[k].value = b ? b[k] || "" : "";
@@ -667,6 +726,7 @@ $("autoBtn").addEventListener("click", () => {
 $("torchBtn").addEventListener("click", async () => {
   const on = $("torchBtn").getAttribute("aria-pressed") !== "true";
   if (camera && await camera.setTorch(on)) $("torchBtn").setAttribute("aria-pressed", String(on));
+  else setHint("Safari doesn’t let web apps use the flash on this iPhone. Turn on a lamp, or use Photos → Take Photo with the flash.");
 });
 
 // Pinch to zoom on the camera.

@@ -219,3 +219,19 @@ label.side { display: inline-block; padding: 6px 0; cursor: pointer; }
 .version { font-size: 11px; font-weight: 400; color: #8c8c8c; letter-spacing: 0; vertical-align: super; }
 .form label.check { flex-direction: row; align-items: center; gap: 10px; font-size: 15px; color: var(--text); }
 .form label.check input { height: auto; width: 20px; height: 20px; }
+
+/* ---------- capture feedback ---------- */
+.flashov { position: absolute; inset: 0; z-index: 4; background: #fff; opacity: 0; pointer-events: none; }
+.flashov.go { animation: shot .45s ease-out; }
+@keyframes shot { 0% { opacity: .85; } 100% { opacity: 0; } }
+.fly {
+  position: absolute; z-index: 5; left: 15%; top: 18%; width: 70%; height: auto; border: 2px solid #fff;
+  border-radius: 4px; box-shadow: 0 8px 30px #000a; pointer-events: none; transform-origin: 50% 100%;
+}
+.fly.go { animation: fly .75s cubic-bezier(.5,0,.75,0) forwards; }
+@keyframes fly { 0% { transform: none; opacity: 1; } 30% { transform: scale(.96); opacity: 1; } 100% { transform: translateY(58vh) scale(.08); opacity: .2; } }
+.queue { font-size: 15px; font-weight: 500; padding: 8px 16px; }
+.queue.bump { animation: bump .5s ease; }
+@keyframes bump { 0% { transform: translateX(-50%) scale(1); } 40% { transform: translateX(-50%) scale(1.18); background: #f2c230; color: #0a0a0a; } 100% { transform: translateX(-50%) scale(1); } }
+.haptic { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
+.linebar { height: 5vh; }
