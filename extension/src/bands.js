@@ -213,7 +213,7 @@ const tidy = (t) => t
   .replace(/([(\[«“])\s+/g, "$1")
   .replace(/[|]/g, "")
   .replace(/\$/g, "§")                          // the reader takes § for $ (no $ in law books)
-  .replace(/([.!?)])['’"”®©™°¹²³⁴⁵⁶⁷⁸⁹⁰*]+(?=\s|$)/g, "$1") // a footnote number after a sentence
+  .replace(/([.!?)])['‘’"”®©™°¹²³⁴⁵⁶⁷⁸⁹⁰*]+(?=\s|$)/g, "$1") // a footnote number after a sentence
   .replace(/\s{2,}/g, " ")
   .replace(/-[\s\-–—~]+$/, "-")
   .trim()
@@ -427,8 +427,8 @@ export async function readBands(img, w, h, { worker, minSat, pitch, vocab }) {
       const y = bd.mid.at((bd.x0 + bd.x1) / 2);
       out.push({ text, colour: bd.colour, share: bd.share, conf, words, x0: bd.x0, x1: bd.x1,
         // nothing much printed before it on its line / after it: it starts / ends the line
-        starts: inkColumns(img, w, h, bd.mid, left - pitch, bd.x0 - pitch * 0.25, pitch) < pitch * 3,
-        ends: inkColumns(img, w, h, bd.mid, bd.x1 + pitch * 0.25, right + pitch, pitch) < pitch * 3,
+        starts: inkColumns(img, w, h, bd.mid, left - pitch, bd.x0 - pitch * 0.25, pitch) < pitch * 1.8,
+        ends: inkColumns(img, w, h, bd.mid, bd.x1 + pitch * 0.25, right + pitch, pitch) < pitch * 1.8,
         mid: rowOf(bd), h: pitch * 0.8,
         edge: [bd.x0, (bd.x0 + bd.x1) / 2, bd.x1].map((x) => [x, bd.mid.at(x) - pitch * 0.4, bd.mid.at(x) + pitch * 0.4]), y });
     }
