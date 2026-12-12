@@ -116,7 +116,7 @@ export function flatten(src, w, h) {
   });
   // Paper tint: middle red/green and blue/green of the paper pixels in big tiles.
   const T = Math.max(32, Math.round(Math.max(w, h) / 12));
-  const tint = (ch) => tileMap(w, h, T, (x0, y0, x1, y1) => {
+  const tint = (ch, opts) => tileMap(w, h, T, (x0, y0, x1, y1) => {
     const vals = [];
     for (let y = y0; y < y1; y += 4) for (let x = x0; x < x1; x += 4) {
       const p = y * w + x;
@@ -127,8 +127,12 @@ export function flatten(src, w, h) {
     if (vals.length < 20) return null;
     vals.sort((a, b) => a - b);
     return vals[vals.length >> 1];
-  });
-  const tr = tint(0), tb = tint(2);
+  }, opts);
+  // On a page coloured with a heavy hand, a whole tile can be highlighter:
+  // its middle tint is then yellow, which would wipe the highlight out. Such
+  // a tile may be no less blue than the page as a whole, give or take what
+  // uneven light does.
+  const tr = tint(0), tb = tint(2, { floor: 0.06 });
   const out = new ImageData(w, h);
   const d = out.data;
   for (let y = 0; y < h; y++) {
@@ -146,7 +150,7 @@ export function flatten(src, w, h) {
 
 // A value per tile (fn may return null: filled from the rest), smoothed with
 // a 3×3 median and read back with bilinear interpolation via .at(x, y).
-function tileMap(w, h, T, fn) {
+function tileMap(w, h, T, fn, { floor = null } = {}) {
   const tw = Math.ceil(w / T), th = Math.ceil(h / T);
   let g = new Array(tw * th);
   for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++) {
@@ -154,7 +158,7 @@ function tileMap(w, h, T, fn) {
   }
   const known = g.filter((v) => v != null).sort((a, b) => a - b);
   const fill = known.length ? known[known.length >> 1] : 1;
-  g = g.map((v) => (v == null ? fill : v));
+  g = g.map((v) => (v == null ? fill : floor != null ? Math.max(v, fill - floor) : v));
   const m = new Float32Array(tw * th);
   for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++) {
     const n = [];
@@ -302,6 +306,8 @@ export function joinWords(words) {
     out += t + (next ? " " : "");
   }
   return out
+    .replace(/(^|\s)\|(?=\s|$)/g, "$1")  // a stray bar (a pen line or the page edge)
+    .replace(/\$/g, "§")                 // the reader takes § for $ (no $ in law books)
     .replace(/\s+([,.;:!?)\]»”’])/g, "$1")
     .replace(/([(\[«“])\s+/g, "$1")
     .replace(/\s{2,}/g, " ")
@@ -508,29 +514,32 @@ export async function readCanvas(ctx, w, h, { lang = "swe+eng", onProgress, band
     const textLeft = lefts.length ? lefts[Math.floor(lefts.length * 0.2)] : 0;
     const textRight = rights.length ? rights[Math.floor(rights.length * 0.8)] : w;
     say("Reading highlighted lines");
+    // The page's own headings (from the whole-page reading), by height. A
+    // running head at the top of the page, or a line ending in the page
+    // number, is not a heading.
+    const heads = [];
+    for (const [para, hd] of findHeadings(words, joinWords)) {
+      const ws = words.filter((x) => x.para === para);
+      const y0 = Math.min(...ws.map((x) => x.bbox.y0)), y1 = Math.max(...ws.map((x) => x.bbox.y1));
+      if (y1 < h * 0.12 || /\d\s*$/.test(hd.text)) continue;
+      heads.push({ ...hd, y0, y1 });
+    }
+    heads.sort((a, b) => a.y0 - b.y0);
     const lns = await readBands(colour, w, h, { worker, minSat, pitch: isFinite(usual) ? usual : lineH * 1.2, vocab: pageVocab(words) });
+    // A highlighted line on a heading is that heading: it is kept apart from
+    // the text around it.
+    for (const ln of lns) ln.head = heads.find((hd) => ln.mid >= hd.y0 - lineH * 0.3 && ln.mid <= hd.y1 + lineH * 0.3) || null;
     byLine = bandPassages(lns, lns.left ?? textLeft, lns.right ?? textRight);
     const hl = words.filter((x) => x.colour);
     const fullConf = hl.length ? hl.reduce((a, x) => a + (x.conf || 0), 0) / hl.length : 0;
     const lineConf = byLine.length ? byLine.reduce((a, x) => a + x.conf, 0) / byLine.length : 0;
     if (byLine.length && lineConf > fullConf + 3) {
-      // The page's own headings (from the whole-page reading), by height, so
-      // each highlighted passage knows the heading it sits under. A running
-      // head at the top of the page, or a line ending in the page number,
-      // is not a heading.
-      const heads = [];
-      for (const [para, hd] of findHeadings(words, joinWords)) {
-        const ws = words.filter((x) => x.para === para);
-        const y0 = Math.min(...ws.map((x) => x.bbox.y0)), y1 = Math.max(...ws.map((x) => x.bbox.y1));
-        if (y1 < h * 0.12 || /\d\s*$/.test(hd.text)) continue;
-        heads.push({ ...hd, y0, y1 });
-      }
-      heads.sort((a, b) => a.y0 - b.y0);
       passages = byLine.map((x) => {
-        const on = heads.find((hd) => x.y >= hd.y0 - lineH * 0.3 && x.y <= hd.y1 + lineH * 0.3);
+        const on = x.head;
         const above = heads.filter((hd) => hd.y1 < x.y - lineH * 0.3).pop();
         return {
-          text: x.text, html: null, colour: x.colour, uncertain: x.unsure || [],
+          // a highlighted heading is given whole, as printed
+          text: on ? on.text : x.text, html: null, colour: x.colour, uncertain: x.unsure || [],
           isHeading: on ? on.level : 0,
           heading: !on && above ? { text: above.text, level: above.level } : null,
         };

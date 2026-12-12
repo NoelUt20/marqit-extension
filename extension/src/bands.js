@@ -118,7 +118,9 @@ function highlightsOn(img, w, h, line, minSat, pitch) {
     if (bv / tot > 0.4 && bv / ((hi - lo) * (half + 1)) > 0.25) { tag[k] = best; shr[k] = bv / tot; }
   }
   const segs = [];
-  const minLen = pitch * 0.6, bridge = Math.round(pitch * 0.9 / c);
+  // A gap of up to about two letters' height is bridged: on a page coloured
+  // with a light hand the colour thins out over a word or two.
+  const minLen = pitch * 0.6, bridge = Math.round(pitch * 2.2 / c);
   for (let k = 0; k < n; ) {
     if (tag[k] < 0) { k++; continue; }
     const ci = tag[k];
@@ -210,6 +212,9 @@ const tidy = (t) => t
   .replace(/\s+([,.;:!?)\]»”’])/g, "$1")
   .replace(/([(\[«“])\s+/g, "$1")
   .replace(/[|]/g, "")
+  .replace(/\$/g, "§")                          // the reader takes § for $ (no $ in law books)
+  .replace(/([.!?)])['’"”®©™°¹²³⁴⁵⁶⁷⁸⁹⁰*]+(?=\s|$)/g, "$1") // a footnote number after a sentence
+  .replace(/\s{2,}/g, " ")
   .replace(/-[\s\-–—~]+$/, "-")
   .trim()
   .replace(/([.,;:!?])[^\p{L}\p{N}\s)\]]+$/u, "$1");
@@ -335,11 +340,25 @@ export async function readBands(img, w, h, { worker, minSat, pitch, vocab }) {
     }
     return best ? best.mid.at(w / 2) + (y - best.mid.at(xc)) : y;
   };
-  let segs = [];
+  // Footnotes: below the last clear gap in the lower part of the page, the
+  // lines sit closer together (smaller type). They are left out.
+  let footTop = Infinity;
+  {
+    const ys = body.map(yOf).sort((a, b) => a - b);
+    for (let i = ys.length - 1; i > 0; i--) {
+      if (ys[i] < h * 0.6) break;
+      const gap = ys[i] - ys[i - 1];
+      const below = ys.slice(i);
+      const steps = below.slice(1).map((y, k) => y - below[k]);
+      const tight = steps.length ? steps.reduce((a, b) => a + b, 0) / steps.length < pitch * 0.92 : true;
+      if (gap > pitch * 1.6 && below.length <= 8 && tight) { footTop = ys[i] - pitch * 0.5; break; }
+    }
+  }
+    let segs = [];
   for (const line of lines) {
     for (const seg of highlightsOn(img, w, h, line, minSat, pitch)) {
       const y = line.mid.at((seg.x0 + seg.x1) / 2);
-      if (y < top || y > bottom || seg.x0 < minX || seg.x1 > maxX) continue;
+      if (y < top || y > bottom || y > footTop || seg.x0 < minX || seg.x1 > maxX) continue;
       if (seg.share < 0.55) continue; // a faint tint, not a highlighter
       segs.push({ ...seg, mid: line.mid, y, lx0: line.x0, lx1: line.x1 });
     }
@@ -350,7 +369,7 @@ export async function readBands(img, w, h, { worker, minSat, pitch, vocab }) {
   const bands = [];
   for (const sg of segs) {
     const same = bands.find((b) => {
-      if (b.colour !== sg.colour || sg.x0 > b.x1 + pitch * 0.9 || sg.x1 < b.x0 - pitch * 0.9) return false;
+      if (b.colour !== sg.colour || sg.x0 > b.x1 + pitch * 2.2 || sg.x1 < b.x0 - pitch * 2.2) return false;
       // compare heights where the two meet or overlap
       let xa, xb;
       if (sg.x0 >= b.x1) { xa = b.x1; xb = sg.x0; }
@@ -408,8 +427,8 @@ export async function readBands(img, w, h, { worker, minSat, pitch, vocab }) {
       const y = bd.mid.at((bd.x0 + bd.x1) / 2);
       out.push({ text, colour: bd.colour, share: bd.share, conf, words, x0: bd.x0, x1: bd.x1,
         // nothing much printed before it on its line / after it: it starts / ends the line
-        starts: inkColumns(img, w, h, bd.mid, left - pitch, bd.x0 - pitch * 0.25, pitch) < pitch * 1.2,
-        ends: inkColumns(img, w, h, bd.mid, bd.x1 + pitch * 0.25, right + pitch, pitch) < pitch * 1.2,
+        starts: inkColumns(img, w, h, bd.mid, left - pitch, bd.x0 - pitch * 0.25, pitch) < pitch * 3,
+        ends: inkColumns(img, w, h, bd.mid, bd.x1 + pitch * 0.25, right + pitch, pitch) < pitch * 3,
         mid: rowOf(bd), h: pitch * 0.8,
         edge: [bd.x0, (bd.x0 + bd.x1) / 2, bd.x1].map((x) => [x, bd.mid.at(x) - pitch * 0.4, bd.mid.at(x) + pitch * 0.4]), y });
     }
@@ -461,19 +480,21 @@ export function bandPassages(lines, textLeft, textRight) {
   for (const ln of lines) {
     const nextLine = prev && ln.mid - prev.mid > prev.h * 0.6 && ln.mid - prev.mid < prev.h * 3.2;
     const carries = cur && prev && cur.colour === ln.colour && nextLine
-      && (prev.ends ?? prev.x1 > textRight - prev.h * 2.5) && (ln.starts ?? ln.x0 < textLeft + ln.h * 2.5);
+      && (prev.ends ?? prev.x1 > textRight - prev.h * 2.5) && (ln.starts ?? ln.x0 < textLeft + ln.h * 2.5)
+      && !ln.head && !prev.head;
+    if (ln.head && cur && cur.head === ln.head) { prev = ln; continue; } // the rest of the same heading
     if (carries) {
       if (/[A-Za-zÅÄÖåäöÉé]-$/.test(cur.text) && /^[a-zåäöé]/.test(ln.text)) cur.text = cur.text.slice(0, -1) + ln.text;
       else cur.text += " " + ln.text;
       cur.confs.push(ln.conf);
       cur.unsure.push(...(ln.unsure || []));
     } else {
-      cur = { text: ln.text, colour: ln.colour, confs: [ln.conf], unsure: [...(ln.unsure || [])], y: ln.mid };
+      cur = { text: ln.text, colour: ln.colour, confs: [ln.conf], unsure: [...(ln.unsure || [])], y: ln.mid, head: ln.head || null };
       passages.push(cur);
     }
     prev = ln;
   }
-  return passages.map((p) => ({ text: p.text, colour: p.colour, unsure: p.unsure, y: p.y, conf: p.confs.reduce((a, b) => a + b, 0) / p.confs.length }));
+  return passages.map((p) => ({ text: p.text, colour: p.colour, unsure: p.unsure, y: p.y, head: p.head, conf: p.confs.reduce((a, b) => a + b, 0) / p.confs.length }));
 }
 
 // ---------- word by word ----------

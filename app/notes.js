@@ -3,8 +3,9 @@
 //
 //   Citation of the book (once)
 //   Heading from the page                 ← the book's own heading, when there is one
-//   Key terms: term; term; term (p. 63)   ← short highlights (a few words) on one line
-//   • A longer passage … (p. 63)          ← or a paragraph, see "Insert as"
+//   p. 63                                 ← the page, once
+//   Key terms: term; term; term           ← short highlights (a few words) on one line
+//   • A longer passage …                  ← or a paragraph, see "Insert as"
 //
 // Passages keep the book's order (page, then top to bottom). Nothing is
 // reworded: the only words added are the book's own headings, "Key terms"
@@ -32,12 +33,18 @@ export function blocks(caps) {
   const out = [];
   let heading = null;
   for (const c of sorted) {
+    const same = (a, b) => a && b && (a.includes(b) || b.includes(a));
     if (c.isHeading) {
       heading = c.text;
       out.push({ kind: "heading", level: c.isHeading, text: c.text, caps: [c], page: c.page });
       continue;
     }
-    if (c.heading && c.heading.text !== heading) {
+    if (c.heading && same(c.heading.text, heading)) {
+      // the highlighted part of a heading, then the heading in full: keep the full one
+      const prev = [...out].reverse().find((b) => b.kind === "heading");
+      if (prev && c.heading.text.length > prev.text.length) prev.text = c.heading.text;
+      heading = c.heading.text;
+    } else if (c.heading && c.heading.text !== heading) {
       heading = c.heading.text;
       out.push({ kind: "heading", level: c.heading.level, text: c.heading.text, caps: [], page: c.page });
     }
@@ -63,8 +70,15 @@ export function buildDoc(caps, citeFor, layout) {
   for (const [bookId, list] of byBook) {
     const cite = citeFor(bookId);
     if (cite) { text.push(cite.text); html.push(`<p>${cite.html}</p>`); }
+    let page = null;
     for (const b of blocks(list)) {
-      const ref = b.page ? ` (p. ${b.page})` : "";
+      // The page once, as a small label where a new page starts, not after
+      // every passage.
+      if (b.page !== page) {
+        page = b.page;
+        if (page) { text.push(`p. ${page}`); html.push(`<p><i>p. ${esc(page)}</i></p>`); }
+      }
+      const ref = "";
       if (b.kind === "heading") {
         const tag = b.level === 3 ? "h3" : "h2";
         text.push(b.text);
@@ -76,7 +90,7 @@ export function buildDoc(caps, citeFor, layout) {
         html.push(layout === "bullets" ? `<ul><li>${line}</li></ul>` : `<p>${line}</p>`);
       } else {
         const c = b.caps[0];
-        const part = buildInsert({ quote: c.text, quoteHtml: c.html, page: c.page, citation: null, layout, auto: true, isHeading: 0, headingBefore: null });
+        const part = buildInsert({ quote: c.text, quoteHtml: c.html, page: "", citation: null, layout, auto: true, isHeading: 0, headingBefore: null });
         text.push(part.text);
         html.push(part.html);
       }
