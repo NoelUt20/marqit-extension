@@ -9,7 +9,8 @@
 // number taken from the running head. It all runs on the phone.
 
 import { readPhoto, readCanvas } from "../extension/src/photo.js";
-import { formatCitation, hasSource, buildInsert } from "../extension/src/citation.js";
+import { formatCitation, hasSource } from "../extension/src/citation.js";
+import { blocks, buildDoc } from "./notes.js";
 import { startCamera } from "./camera.js";
 
 const $ = (id) => document.getElementById(id);
@@ -38,33 +39,47 @@ let current = "scan";
 function show(name) {
   current = name;
   for (const v of views) $(v).hidden = v !== name;
-  if (camera) camera.pause(name !== "scan" || busy);
+  if (camera) camera.pause(name !== "scan");
+  if (name === "result") renderSession();
   if (name === "notes") renderNotes();
   if (name === "book") renderBook();
   if (name === "scan") renderScanBar();
 }
 
 // ---------- scan ----------
+//
+// Scanning never waits for reading: each capture joins a queue and is read
+// in the background while you turn to the next page. The line above the
+// shutter says how many pages are done; tap it to see the notes.
 
 let camera = null;
-let busy = false;
 let lastState = null;
+const queue = [];          // jobs waiting: { pageRef, run }
+let reading = null;        // the page being read now
 
-function setHint(text, reading = false) {
-  $("hint").textContent = text;
-  $("hint").classList.toggle("reading", reading);
-}
+function setHint(text) { $("hint").textContent = text; }
 
 function renderScanBar() {
   const b = activeBook();
   $("bookName").textContent = b ? (b.title || b.authors || "Book") : "Add book";
   const n = db.captures.length;
   $("noteCount").textContent = n ? String(n) : "";
+  renderQueue();
+}
+
+function renderQueue() {
+  const done = session.filter((p) => p.state === "done").length;
+  const waiting = session.filter((p) => p.state === "reading" || p.state === "waiting").length;
+  const el = $("queue");
+  el.hidden = !session.length;
+  const parts = [];
+  if (done) parts.push(`${done} page${done === 1 ? "" : "s"} read`);
+  if (waiting) parts.push(`reading ${waiting}…`);
+  el.textContent = parts.join(" · ") || "";
 }
 
 function onLiveState(s) {
   lastState = s;
-  if (busy) return;
   const ready = s.highlights && s.steady && !s.dark;
   $("shutter").classList.toggle("ready", ready);
   if (s.dark) setHint("More light would help");
@@ -79,12 +94,7 @@ async function initCamera() {
     const { width, height } = await camera.open();
     $("shutter").disabled = false;
     setHint("Point at a highlighted page");
-    // A camera that only gives small pictures reads small print badly; the
-    // phone's own camera app is better then.
-    if (Math.max(width, height) < 1800) {
-      $("noCameraText").textContent = "";
-      setHint("Tip: for small print, use Photos → Take Photo for a sharper picture.");
-    }
+    if (Math.max(width, height) < 1800) setHint("Tip: for small print, Photos → Take Photo gives a sharper picture.");
   } catch (e) {
     camera = null;
     $("video").hidden = true;
@@ -97,77 +107,74 @@ async function initCamera() {
   }
 }
 
-function progress(stage, p) {
-  if (stage === "Starting the reader") setHint("Getting ready…", true);
-  else if (stage === "Reading" && p != null) setHint(`Reading… ${Math.round(p * 100)}%`, true);
-  else if (stage === "Reading highlighted lines") setHint("Reading the highlighted lines…", true);
+// One entry per page in this session: { id, state, page, ids, error }
+let session = [];
+
+function enqueue(run) {
+  const entry = { id: uid(), state: "waiting", page: "", ids: [], book: db.activeBook };
+  session.push(entry);
+  queue.push({ entry, run });
+  renderQueue();
+  if (current === "result") renderSession();
+  pump();
 }
 
-async function readAndShow(jobs) {
-  if (busy) return;
-  busy = true;
-  if (camera) camera.pause(true);
-  $("shutter").disabled = true;
-  const pages = [];
+async function pump() {
+  if (reading || !queue.length) return;
+  const job = queue.shift();
+  reading = job.entry;
+  job.entry.state = "reading";
+  renderQueue();
+  if (current === "result") renderSession();
   try {
-    for (let i = 0; i < jobs.length; i++) {
-      const prefix = jobs.length > 1 ? `Page ${i + 1} of ${jobs.length}: ` : "";
-      const onProgress = ({ stage, progress: p }) => { progress(stage, p); if (prefix) $("hint").textContent = prefix + $("hint").textContent; };
-      setHint(prefix + "Opening…", true);
-      const r = await jobs[i](onProgress);
-      pages.push(keepPage(r));
-    }
+    const r = await job.run(({ stage, progress: p }) => {
+      job.entry.progress = stage === "Reading" && p != null ? Math.round(p * 100) : job.entry.progress;
+    });
+    keepPage(job.entry, r);
+    job.entry.state = "done";
   } catch (e) {
     console.error(e);
-    setHint(e.userMessage || "Couldn’t read that picture. Try again.", false);
-    busy = false;
-    $("still").hidden = true;
-    if (camera) { camera.pause(false); $("shutter").disabled = false; }
-    return;
+    job.entry.state = "failed";
+    job.entry.error = e.userMessage || "Couldn’t read this page. Try again with the page flat and in good light.";
   }
-  busy = false;
-  $("still").hidden = true;
-  if (camera) $("shutter").disabled = false;
-  setHint("");
-  showResult(pages);
+  reading = null;
+  renderQueue();
+  renderScanBar();
+  if (current === "result") renderSession();
+  pump();
 }
 
 // Save what was read straight away, so nothing is lost.
-function keepPage(r) {
-  const book = activeBook();
+function keepPage(entry, r) {
   const at = Date.now();
-  const ids = [];
-  for (const p of r.passages) {
+  entry.page = r.page || "";
+  r.passages.forEach((p, order) => {
     const c = {
-      id: uid(), bookId: book ? book.id : null, page: r.page || "", at,
+      id: uid(), bookId: entry.book, page: entry.page, at, order,
       text: p.text, html: p.html || null, colour: p.colour || "yellow",
       uncertain: p.uncertain || [], isHeading: p.isHeading || 0, heading: p.heading || null,
     };
     db.captures.push(c);
-    ids.push(c.id);
-  }
+    entry.ids.push(c.id);
+  });
   save();
-  return { page: r.page || "", ids };
 }
 
 async function captureFromCamera() {
-  if (!camera || busy) return;
+  if (!camera) return;
+  $("shutter").disabled = true;
   const shot = await camera.capture();
-  // Show the frame that is being read, dimmed, under the progress.
-  $("still").src = shot.canvas.toDataURL("image/jpeg", 0.6);
-  $("still").hidden = false;
-  await readAndShow([(onProgress) => readCanvas(shot.ctx, shot.w, shot.h, { bands: true, onProgress })]);
+  $("shutter").disabled = false;
+  $("scan").classList.remove("flash"); void $("scan").offsetWidth; $("scan").classList.add("flash");
+  setHint("Captured. Turn the page.");
+  enqueue((onProgress) => readCanvas(shot.ctx, shot.w, shot.h, { bands: true, onProgress }));
 }
 
 function readFiles(files) {
-  const list = [...files];
-  if (!list.length) return;
-  readAndShow(list.map((f) => (onProgress) => readPhoto(f, { onProgress })));
+  for (const f of [...files]) enqueue((onProgress) => readPhoto(f, { onProgress }));
 }
 
-// ---------- result ----------
-
-let shown = []; // [{ page, ids }]
+// ---------- session ----------
 
 function capById(id) { return db.captures.find((c) => c.id === id); }
 
@@ -176,73 +183,101 @@ function passageHtml(c) {
   let h = esc(c.text);
   for (const u of new Set(c.uncertain || [])) {
     if (u.length < 2) continue;
-    const re = new RegExp(`(^|[\\s(«"”])(${u.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/&/g, "&amp;")})(?=$|[\\s,.;:!?)»"”])`, "g");
+    const re = new RegExp(`(^|[\\s(«"”])(${esc(u).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})(?=$|[\\s,.;:!?)»"”])`, "g");
     h = h.replace(re, '$1<span class="unsure">$2</span>');
   }
   return h;
 }
 
-function passageItem(c, onRemoved, toast = $("toast")) {
-  const li = document.createElement("li");
-  const label = c.isHeading ? "Heading" : "";
-  li.innerHTML = `<div class="small muted"><span class="mark ${esc(c.colour)}"></span>${label}</div>
-    <div class="quote" contenteditable="true" spellcheck="true" lang="sv">${passageHtml(c)}</div>
-    <div class="links"><button data-act="copy">Copy</button><button data-act="remove">Remove</button></div>`;
-  const q = li.querySelector(".quote");
-  const before = q.innerText;
-  q.addEventListener("blur", () => {
-    const now = q.innerText.replace(/\s+/g, " ").trim();
-    if (now === before.replace(/\s+/g, " ").trim()) return;
-    c.text = now; c.html = null; c.uncertain = []; save();
+// Editing: the text is saved when you leave it; emptied, the passage goes.
+function editable(el, c, after) {
+  const before = el.innerText.replace(/\s+/g, " ").trim();
+  el.addEventListener("blur", () => {
+    const now = el.innerText.replace(/\s+/g, " ").trim();
+    if (now === before) return;
+    if (!now) db.captures = db.captures.filter((x) => x.id !== c.id);
+    else { c.text = now; c.html = null; c.uncertain = []; }
+    save();
+    after && after();
   });
+}
+
+function passageItem(c, toast, after) {
+  const li = document.createElement("li");
+  li.innerHTML = `<div class="quote" contenteditable="true" spellcheck="true" lang="sv">${passageHtml(c)}</div>
+    <div class="links"><span class="mark ${esc(c.colour)}"></span><button data-act="copy">Copy</button><button data-act="remove">Remove</button></div>`;
+  editable(li.querySelector(".quote"), c, after);
   li.querySelector('[data-act="copy"]').addEventListener("click", () => copyCaptures([c], toast));
   li.querySelector('[data-act="remove"]').addEventListener("click", () => {
     db.captures = db.captures.filter((x) => x.id !== c.id); save();
-    li.remove();
-    onRemoved && onRemoved();
+    after && after();
   });
   return li;
 }
 
-function showResult(pages) {
-  shown = pages;
+// Notes on screen, in the same structure as they are copied.
+function renderBlocks(box, caps, toast, after) {
+  let ol = null;
+  for (const b of blocks(caps)) {
+    if (b.kind === "heading") {
+      ol = null;
+      const h = document.createElement("p");
+      h.className = `nh l${b.level}`;
+      h.textContent = b.text;
+      box.appendChild(h);
+    } else if (b.kind === "terms") {
+      ol = null;
+      const p = document.createElement("p");
+      p.className = "terms";
+      p.innerHTML = "<b>Key terms</b>";
+      b.caps.forEach((c, i) => {
+        if (i) { const s = document.createElement("span"); s.className = "sep"; s.textContent = " · "; p.appendChild(s); }
+        const t = document.createElement("span");
+        t.className = "term"; t.contentEditable = "true"; t.lang = "sv";
+        t.innerHTML = passageHtml(c);
+        editable(t, c, after);
+        p.appendChild(t);
+      });
+      box.appendChild(p);
+    } else {
+      if (!ol) { ol = document.createElement("ol"); ol.className = "passages"; box.appendChild(ol); }
+      ol.appendChild(passageItem(b.caps[0], toast, after));
+    }
+  }
+}
+
+function renderSession() {
   const box = $("pages");
   box.innerHTML = "";
-  const total = pages.reduce((a, p) => a + p.ids.length, 0);
-  $("resultEmpty").hidden = total > 0;
-  $("resultTitle").textContent = pages.length === 1
-    ? (pages[0].page ? `Page ${pages[0].page}` : "Page")
-    : `${pages.length} pages`;
   const cite = citeOf(activeBook());
   $("resultSource").innerHTML = cite
     ? cite.html
     : `No book set. <button class="plain" id="addBookInline" style="text-decoration:underline">Add book</button> for the citation.`;
   const add = $("addBookInline");
   if (add) add.addEventListener("click", () => show("book"));
+  $("resultEmpty").hidden = session.length > 0;
 
-  for (const pg of pages) {
-    if (!pg.ids.length) continue;
-    const head = document.createElement("p");
-    head.className = "small muted";
-    head.innerHTML = `Page <input class="page" inputmode="numeric" placeholder="–" aria-label="Page number" value="${esc(pg.page)}">`;
-    head.querySelector("input").addEventListener("change", (e) => {
-      pg.page = e.target.value.trim();
-      for (const id of pg.ids) { const c = capById(id); if (c) c.page = pg.page; }
-      save();
-      if (pages.length === 1) $("resultTitle").textContent = pg.page ? `Page ${pg.page}` : "Page";
-    });
-    box.appendChild(head);
-    const ol = document.createElement("ol");
-    ol.className = "passages";
-    for (const id of pg.ids) {
-      const c = capById(id);
-      if (c) ol.appendChild(passageItem(c, () => { pg.ids = pg.ids.filter((x) => x !== id); }));
+  for (const pg of session) {
+    const head = document.createElement("div");
+    head.className = "pagehead";
+    if (pg.state === "done") {
+      head.innerHTML = `<span>Page <input class="page" inputmode="numeric" placeholder="–" aria-label="Page number" value="${esc(pg.page)}"></span>`;
+      head.querySelector("input").addEventListener("change", (e) => {
+        pg.page = e.target.value.trim();
+        for (const id of pg.ids) { const c = capById(id); if (c) c.page = pg.page; }
+        save();
+      });
+    } else {
+      head.innerHTML = `<span>${pg.state === "failed" ? "Page not read" : pg.state === "reading" ? `Reading${pg.progress ? ` ${pg.progress}%` : ""}…` : "Waiting…"}</span>`;
     }
-    box.appendChild(ol);
+    box.appendChild(head);
+    if (pg.state === "failed") { const p = document.createElement("p"); p.className = "failed"; p.textContent = pg.error; box.appendChild(p); continue; }
+    if (pg.state !== "done") continue;
+    const caps = pg.ids.map(capById).filter(Boolean);
+    if (!caps.length) { const p = document.createElement("p"); p.className = "failed"; p.textContent = "No highlights found on this page."; box.appendChild(p); continue; }
+    renderBlocks(box, caps, $("toast"), () => { renderSession(); renderScanBar(); });
   }
   renderLayout();
-  $("toast").textContent = "";
-  show("result");
 }
 
 function renderLayout() {
@@ -251,35 +286,12 @@ function renderLayout() {
 
 // ---------- copying ----------
 
-// Text and formatted HTML for a set of passages: the full citation once per
-// book, then each passage with "(p. N)", formatted the same way as the
-// extension puts it into Google Docs.
 function buildCopy(caps) {
-  const byBook = new Map();
-  for (const c of caps) {
-    if (!byBook.has(c.bookId)) byBook.set(c.bookId, []);
-    byBook.get(c.bookId).push(c);
-  }
-  let text = "", html = "";
-  for (const [bookId, list] of byBook) {
-    const cite = citeOf(db.books.find((b) => b.id === bookId));
-    let lastHeading = null;
-    list.forEach((c, i) => {
-      const headingBefore = c.heading && c.heading.text !== lastHeading ? c.heading : null;
-      if (c.heading) lastHeading = c.heading.text;
-      const part = buildInsert({
-        quote: c.text, quoteHtml: c.html, page: c.page, citation: i === 0 ? cite : null,
-        layout: db.layout, auto: true, isHeading: c.isHeading, headingBefore,
-      });
-      text += (text ? "\n" : "") + part.text;
-      html += part.html;
-    });
-  }
-  return { text, html };
+  return buildDoc(caps, (bookId) => citeOf(db.books.find((b) => b.id === bookId)), db.layout);
 }
 
 async function copyCaptures(caps, toast) {
-  if (!caps.length) return;
+  if (!caps.length) { toast.textContent = "Nothing to copy yet."; return; }
   const { text, html } = buildCopy(caps);
   try {
     if (window.ClipboardItem && navigator.clipboard.write) {
@@ -290,20 +302,18 @@ async function copyCaptures(caps, toast) {
     } else {
       await navigator.clipboard.writeText(text);
     }
-    toast.textContent = caps.length === 1 ? "Copied. Paste it into your document." : `${caps.length} passages copied. Paste them into your document.`;
+    toast.textContent = caps.length === 1 ? "Copied. Paste it into your document." : `${caps.length} passages copied as notes. Paste them into your document.`;
   } catch {
     toast.textContent = "Couldn’t copy. Try Share instead.";
   }
   setTimeout(() => { toast.textContent = ""; }, 3500);
 }
 
-function shownCaptures() {
-  return shown.flatMap((p) => p.ids.map(capById).filter(Boolean));
+function sessionCaptures() {
+  return session.flatMap((p) => p.ids.map(capById).filter(Boolean));
 }
 
-// ---------- notes ----------
-
-function pageKey(p) { const n = parseInt(p, 10); return Number.isFinite(n) ? n : 1e9; }
+// ---------- notes (everything kept) ----------
 
 function renderNotes() {
   const q = $("search").value.trim().toLowerCase();
@@ -322,20 +332,14 @@ function renderNotes() {
     g.className = "group";
     const cite = citeOf(book);
     g.innerHTML = `<h2>${esc(book ? book.title || book.authors || "Book" : "No book")}</h2>${cite ? `<p class="cite serif">${cite.html}</p>` : ""}`;
-    cs.sort((a, b) => pageKey(a.page) - pageKey(b.page) || a.at - b.at);
-    let page = null;
-    let ol = null;
-    for (const c of cs) {
-      if (c.page !== page || !ol) {
-        page = c.page;
-        const h = document.createElement("h4");
-        h.textContent = page ? `Page ${page}` : "No page";
-        g.appendChild(h);
-        ol = document.createElement("ol");
-        ol.className = "passages";
-        g.appendChild(ol);
-      }
-      ol.appendChild(passageItem(c, () => { $("notesEmpty").hidden = db.captures.length > 0; renderScanBar(); }, $("toast2")));
+    const pages = new Map();
+    for (const c of cs) { if (!pages.has(c.page)) pages.set(c.page, []); pages.get(c.page).push(c); }
+    const keys = [...pages.keys()].sort((a, b) => (parseInt(a, 10) || 1e9) - (parseInt(b, 10) || 1e9));
+    for (const k of keys) {
+      const h = document.createElement("h4");
+      h.textContent = k ? `Page ${k}` : "No page";
+      g.appendChild(h);
+      renderBlocks(g, pages.get(k), $("toast2"), () => { renderNotes(); renderScanBar(); });
     }
     list.appendChild(g);
   }
@@ -384,35 +388,41 @@ function onBookInput() {
   renderBookPreview();
 }
 
+
 // ---------- wiring ----------
 
 $("shutter").addEventListener("click", captureFromCamera);
-$("takePhoto").addEventListener("change", (e) => { readFiles(e.target.files); e.target.value = ""; });
+$("queue").addEventListener("click", () => show("result"));
+$("takePhoto").addEventListener("change", (e) => { readFiles(e.target.files); e.target.value = ""; show("result"); });
 $("pickPhotos").addEventListener("change", (e) => { readFiles(e.target.files); e.target.value = ""; });
 $("toNotes").addEventListener("click", () => show("notes"));
 $("toBook").addEventListener("click", () => show("book"));
 $("resultBack").addEventListener("click", () => show("scan"));
-$("resultDone").addEventListener("click", () => show("scan"));
+$("newSession").addEventListener("click", () => {
+  // Clears this list only; everything stays in Notes.
+  session = session.filter((p) => p.state === "reading" || p.state === "waiting");
+  renderSession(); renderQueue();
+});
 $("notesBack").addEventListener("click", () => show("scan"));
 $("bookBack").addEventListener("click", () => show("scan"));
 $("bookNew").addEventListener("click", () => { db.activeBook = null; save(); renderBook(); $("bookForm").elements.title.focus(); });
 $("bookForm").addEventListener("input", onBookInput);
 $("bookForm").addEventListener("submit", (e) => { e.preventDefault(); show("scan"); });
 $("search").addEventListener("input", renderNotes);
-$("copyPage").addEventListener("click", () => copyCaptures(shownCaptures(), $("toast")));
+$("copyPage").addEventListener("click", () => copyCaptures(sessionCaptures(), $("toast")));
 $("notesCopy").addEventListener("click", () => {
   const q = $("search").value.trim().toLowerCase();
-  const caps = db.captures.filter((c) => !q || c.text.toLowerCase().includes(q))
-    .sort((a, b) => String(a.bookId).localeCompare(String(b.bookId)) || pageKey(a.page) - pageKey(b.page) || a.at - b.at);
-  copyCaptures(caps, $("toast2"));
+  copyCaptures(db.captures.filter((c) => !q || c.text.toLowerCase().includes(q)), $("toast2"));
 });
 $("sharePage").addEventListener("click", async () => {
-  const { text } = buildCopy(shownCaptures());
+  const caps = sessionCaptures();
+  if (!caps.length) return;
+  const { text } = buildCopy(caps);
   if (navigator.share) { try { await navigator.share({ text }); } catch { /* closed */ } }
-  else copyCaptures(shownCaptures(), $("toast"));
+  else copyCaptures(caps, $("toast"));
 });
 document.querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => { db.layout = b.dataset.layout; save(); renderLayout(); }));
-document.addEventListener("visibilitychange", () => { if (camera) camera.pause(document.hidden || current !== "scan" || busy); });
+document.addEventListener("visibilitychange", () => { if (camera) camera.pause(document.hidden || current !== "scan"); });
 
 if ("serviceWorker" in navigator && location.protocol === "https:") {
   navigator.serviceWorker.register("sw.js").catch(() => {});
@@ -426,3 +436,4 @@ window.marqitReadUrl = async (url) => {
   const blob = await (await fetch(url)).blob();
   readFiles([new File([blob], "test.jpg", { type: blob.type || "image/jpeg" })]);
 };
+window.marqitSession = () => session;

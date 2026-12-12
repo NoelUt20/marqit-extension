@@ -514,7 +514,27 @@ export async function readCanvas(ctx, w, h, { lang = "swe+eng", onProgress, band
     const fullConf = hl.length ? hl.reduce((a, x) => a + (x.conf || 0), 0) / hl.length : 0;
     const lineConf = byLine.length ? byLine.reduce((a, x) => a + x.conf, 0) / byLine.length : 0;
     if (byLine.length && lineConf > fullConf + 3) {
-      passages = byLine.map((x) => ({ text: x.text, html: null, colour: x.colour, uncertain: x.unsure || [], isHeading: 0, heading: null }));
+      // The page's own headings (from the whole-page reading), by height, so
+      // each highlighted passage knows the heading it sits under. A running
+      // head at the top of the page, or a line ending in the page number,
+      // is not a heading.
+      const heads = [];
+      for (const [para, hd] of findHeadings(words, joinWords)) {
+        const ws = words.filter((x) => x.para === para);
+        const y0 = Math.min(...ws.map((x) => x.bbox.y0)), y1 = Math.max(...ws.map((x) => x.bbox.y1));
+        if (y1 < h * 0.12 || /\d\s*$/.test(hd.text)) continue;
+        heads.push({ ...hd, y0, y1 });
+      }
+      heads.sort((a, b) => a.y0 - b.y0);
+      passages = byLine.map((x) => {
+        const on = heads.find((hd) => x.y >= hd.y0 - lineH * 0.3 && x.y <= hd.y1 + lineH * 0.3);
+        const above = heads.filter((hd) => hd.y1 < x.y - lineH * 0.3).pop();
+        return {
+          text: x.text, html: null, colour: x.colour, uncertain: x.unsure || [],
+          isHeading: on ? on.level : 0,
+          heading: !on && above ? { text: above.text, level: above.level } : null,
+        };
+      });
     }
     byLine = { fullConf, lineConf, lines: lns, edges: lns.edges };
   }

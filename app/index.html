@@ -29,6 +29,7 @@
       <p id="noCameraText">The camera isn’t available here.</p>
       <label class="btn primary">Take a photo<input id="takePhoto" type="file" accept="image/*" capture="environment" hidden></label>
     </div>
+    <button id="queue" class="queue" hidden></button>
     <footer class="bar bottom">
       <label class="plain side">Photos<input id="pickPhotos" type="file" accept="image/*" multiple hidden></label>
       <button id="shutter" class="shutter" aria-label="Capture page" disabled><span></span></button>
@@ -36,17 +37,17 @@
     </footer>
   </section>
 
-  <!-- Result: the passages of the page just read -->
+  <!-- Session: the pages read since you started, as notes -->
   <section id="result" class="view sheet" hidden>
     <header class="bar">
       <button id="resultBack" class="plain">Scan</button>
-      <span id="resultTitle" class="title">Page</span>
-      <button id="resultDone" class="plain strong">Next page</button>
+      <span id="resultTitle" class="title">This session</span>
+      <button id="newSession" class="plain">Clear</button>
     </header>
     <div class="scroll">
       <p id="resultSource" class="source serif"></p>
       <div id="pages"></div>
-      <p id="resultEmpty" class="empty" hidden>No highlighted text found. Hold the phone flat over the page, fill the screen with it, and try again in good light.</p>
+      <p id="resultEmpty" class="empty" hidden>No pages yet. Point the camera at a highlighted page and tap the shutter. You can keep scanning while pages are read.</p>
     </div>
     <footer class="actions">
       <div class="seg" role="group" aria-label="Insert as">
@@ -54,7 +55,7 @@
         <button data-layout="bullets">Bullet points</button>
       </div>
       <div class="row">
-        <button id="copyPage" class="btn primary">Copy page</button>
+        <button id="copyPage" class="btn primary">Copy notes</button>
         <button id="sharePage" class="btn">Share</button>
       </div>
       <p id="toast" class="toast" aria-live="polite"></p>

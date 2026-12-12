@@ -45,8 +45,8 @@ A web app for the iPhone (or any phone) that reads highlighted passages straight
 
 **Use it:**
 1. Tap the book name at the bottom right (**Add book**) and fill in the book, for the citation.
-2. Hold the phone flat over the page so it fills the screen. Highlights the camera sees are tinted in their colour. When it says *Highlights found*, tap the shutter. It takes a few pictures and keeps the sharpest.
-3. The passages appear with the page number. Tap a passage to fix a word (words the reader was unsure of are underlined with dots). **Copy page** copies them with the citation and *(p. N)*, formatted, ready to paste into Google Docs or Word. **Share** sends them to any app.
+2. Hold the phone flat over the page so it fills the screen. Highlights the camera sees are tinted in their colour. When it says *Highlights found*, tap the shutter, then turn the page and scan the next one. Pages are read in the background; the line above the shutter says how many are done.
+3. Tap that line to see the session as notes: the book's own headings, short highlights gathered as *Key terms*, longer passages as paragraphs or bullets, each with *(p. N)*. Tap any text to fix a word (words the reader was unsure of are underlined with dots). **Copy notes** copies it all with the citation, formatted, ready to paste into Google Docs or Word. **Share** sends it to any app.
 4. **Notes** keeps everything, by book and page, with search.
 
 **Photos** picks one or more photos from the camera roll instead (each is one page). For the sharpest result in small print, a photo from the Camera app beats the live view.

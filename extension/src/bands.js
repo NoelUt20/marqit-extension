@@ -468,12 +468,12 @@ export function bandPassages(lines, textLeft, textRight) {
       cur.confs.push(ln.conf);
       cur.unsure.push(...(ln.unsure || []));
     } else {
-      cur = { text: ln.text, colour: ln.colour, confs: [ln.conf], unsure: [...(ln.unsure || [])] };
+      cur = { text: ln.text, colour: ln.colour, confs: [ln.conf], unsure: [...(ln.unsure || [])], y: ln.mid };
       passages.push(cur);
     }
     prev = ln;
   }
-  return passages.map((p) => ({ text: p.text, colour: p.colour, unsure: p.unsure, conf: p.confs.reduce((a, b) => a + b, 0) / p.confs.length }));
+  return passages.map((p) => ({ text: p.text, colour: p.colour, unsure: p.unsure, y: p.y, conf: p.confs.reduce((a, b) => a + b, 0) / p.confs.length }));
 }
 
 // ---------- word by word ----------

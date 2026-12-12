@@ -1,9 +1,9 @@
 // Keeps marqit working offline and quick to open: the app and the reader's
 // files are kept on the phone after the first visit, and refreshed in the
 // background when there is a newer version.
-const CACHE = "marqit-app-v1";
+const CACHE = "marqit-app-v2";
 const CORE = [
-  "./", "index.html", "app.css", "app.js", "camera.js", "manifest.webmanifest", "icons/icon-180.png",
+  "./", "index.html", "app.css", "app.js", "camera.js", "notes.js", "manifest.webmanifest", "icons/icon-180.png",
   "../extension/src/photo.js", "../extension/src/bands.js", "../extension/src/style.js",
   "../extension/src/format.js", "../extension/src/citation.js",
   "../extension/lib/tesseract/tesseract.esm.min.js", "../extension/lib/tesseract/worker.min.js",
