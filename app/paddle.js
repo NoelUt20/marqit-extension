@@ -190,10 +190,11 @@ function colourPlanes(px, w, h) {
     da[i] = b0[i] - b1[i];                    // + pink/red, - green
     db[i] = (b0[i] + b1[i]) / 2 - b2[i];      // + yellow/orange, - blue
     chroma[i] = Math.hypot(da[i], db[i]);
-    // Blue is the colour of shade and daylight on a page lit by a warm lamp
-    // (and the reverse), not of a highlighter here: it counts as paper.
+    // A faint blue is shade and daylight on a page lit by a warm lamp (and
+    // the reverse): it counts as paper. A blue highlighter is much stronger
+    // (shade on Noel's p. 65 reached about 8; a very pale blue pen about 12+).
     const ang = (Math.atan2(db[i], da[i]) * 180) / Math.PI;
-    if (ang < -70 && ang > -160) chroma[i] = 0;
+    if (ang < -70 && ang > -160 && chroma[i] < 10) chroma[i] = 0;
   }
   return { norm, da, db, chroma, ink };
 }
@@ -639,7 +640,8 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress, debug } = {}) {
     const first = lines.find((l) => l.idx === f.i);
     if (first && /^\d{1,3}\.?\s*\p{L}|^\d{1,3}\.\s+\S/u.test(tidy(first.text))) { footY = f.y; break; }
   }
-  const body = (l) => inCol(l) && l.yd < footY;
+  // (a sticky tab or a margin note starts out at the right edge, a line of the page doesn't)
+  const body = (l) => inCol(l) && l.yd < footY && l.x0 < colR - 0.1 * (colR - colL);
   for (const l of lines) {
     if (!l.cand || !body(l)) continue;
     const text = tidy(l.text);
