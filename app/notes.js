@@ -34,7 +34,7 @@ const bare = (t) => t.trim().replace(/[.,;:]+$/, "");
 //   passage               ← every highlight, in place
 // A heading is given once: facing pages often carry different running heads,
 // and going back and forth between them must not repeat them.
-export function blocks(caps) {
+export function blocks(caps, seen = new Set()) {
   // A page without a number stays where it was captured: just after the
   // page captured before it (or first).
   const byTime = [...caps].sort((a, b) => a.at - b.at || a.order - b.order);
@@ -45,7 +45,6 @@ export function blocks(caps) {
   const out = [];
   // "3 Förarbeten" in the page and "Förarbeten" in the running head are one heading
   const key = (t) => String(t || "").toLowerCase().replace(/^\s*\d{1,2}(?:\.\d{1,2})*\.?\s*/, "").replace(/[^\p{L}\p{N}]+/gu, "");
-  const seen = new Set();
   const same = (a, b) => a && b && (key(a).includes(key(b)) || key(b).includes(key(a)));
   let heading = null;
   const head = (level, text, c, caps = []) => {
@@ -88,8 +87,8 @@ const range = (pages) => {
   if (!ns.length) return "";
   return ns.length === 1 ? `s. ${ns[0]}` : `s. ${ns[0]}–${ns[ns.length - 1]}`;
 };
-export function outline(caps) {
-  const bs = blocks(caps), out = [];
+export function outline(caps, seen) {
+  const bs = blocks(caps, seen), out = [];
   for (let i = 0; i < bs.length; i++) {
     const b = bs[i];
     out.push(b);
@@ -139,7 +138,9 @@ export function buildDoc(caps, citeFor, layout) {
 
 // The same notes as paragraphs for the Google Docs API (see gdocs.js):
 // [{ text, style, bullet, bold: [[a, b]], italic: [[a, b]] }]
-export function buildParas(caps, citeFor, layout, { withCitation = true } = {}) {
+// seen: headings already written to the doc by earlier sends (a Set of keys),
+// so sending page by page doesn't repeat them.
+export function buildParas(caps, citeFor, layout, { withCitation = true, seen } = {}) {
   const byBook = new Map();
   for (const c of caps) {
     if (!byBook.has(c.bookId)) byBook.set(c.bookId, []);
@@ -156,7 +157,7 @@ export function buildParas(caps, citeFor, layout, { withCitation = true } = {}) 
       }
       out.push({ text, italic });
     }
-    for (const b of outline(list)) {
+    for (const b of outline(list, seen)) {
       if (b.kind === "pages") {
         out.push({ text: b.text, small: true });
       } else if (b.kind === "heading") {

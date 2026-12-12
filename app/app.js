@@ -693,9 +693,12 @@ function gdocOn() { return gdocs.ready() && db.gdoc && db.gdoc.id; }
 
 function autoSend() { if (gdocOn() && db.gdoc.auto !== false) sendToDoc(); }
 
-let sending = false;
+let sending = false, sendAgain = false;
 async function sendToDoc(fromTap = false) {
-  if (!gdocOn() || sending) return;
+  if (!gdocOn()) return;
+  // A page finished while the one before it was still being sent: send it
+  // right after, instead of dropping it.
+  if (sending) { sendAgain = true; return; }
   // Everything not sent yet from this session (also pages scanned before the
   // doc was connected), and anything newer than when the doc was chosen.
   const inSession = new Set(session.flatMap((p) => p.ids || []));
@@ -713,13 +716,15 @@ async function sendToDoc(fromTap = false) {
   try {
     db.gdoc.cited = db.gdoc.cited || {};
     const books = [...new Set(caps.map((c) => c.bookId))];
+    const seen = new Set(db.gdoc.heads || []);
     const paras = [];
     for (const b of books) {
       const list = caps.filter((c) => c.bookId === b);
-      paras.push(...buildParas(list, (id) => citeOf(db.books.find((x) => x.id === id)), db.layout, { withCitation: !db.gdoc.cited[b] }));
+      paras.push(...buildParas(list, (id) => citeOf(db.books.find((x) => x.id === id)), db.layout, { withCitation: !db.gdoc.cited[b], seen }));
     }
     await gdocs.append(db.gdoc.id, paras);
     for (const b of books) db.gdoc.cited[b] = true;
+    db.gdoc.heads = [...seen].slice(-300);
     for (const c of caps) c.sent = true;
     save();
     $("sendDoc").textContent = "Send to Doc";
@@ -735,7 +740,10 @@ async function sendToDoc(fromTap = false) {
     else msg = `Not sent to Google Docs (${e.status || e.message}). Tap Send to Doc to try again.`;
     $("toast").textContent = msg;
     docNote(msg, true);
-  } finally { sending = false; }
+  } finally {
+    sending = false;
+    if (sendAgain) { sendAgain = false; setTimeout(() => sendToDoc(), 300); }
+  }
 }
 
 function renderGdoc() {
@@ -881,7 +889,7 @@ $("sendDoc").addEventListener("click", () => sendToDoc(true));
 $("gdocLink").addEventListener("change", async (e) => {
   const id = gdocs.docId(e.target.value);
   if (!id) { $("gdocState").textContent = "That doesn’t look like a Google Doc link."; return; }
-  db.gdoc = { ...(db.gdoc || {}), link: e.target.value.trim(), id, since: Date.now(), cited: {} };
+  db.gdoc = { ...(db.gdoc || {}), link: e.target.value.trim(), id, since: Date.now(), cited: {}, heads: [] };
   save();
   if (gdocs.token()) { try { db.gdoc.title = await gdocs.docTitle(id); save(); } catch { /* shown on send */ } }
   renderGdoc();
