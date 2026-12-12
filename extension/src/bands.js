@@ -400,8 +400,10 @@ export async function readBands(img, w, h, { worker, minSat, pitch, vocab }) {
       // Read it as photographed and with pen lines painted out; keep the
       // reading the reader is surer of.
       const readings = [];
+      let picture = null; // the line as photographed, kept so an unsure word can be shown
       for (const src of [orig, gentle]) {
         const blob = await strip(src, w, h, bd, pitch);
+        if (!picture) picture = blob;
         if (readBands.debug) readBands.debug.push(blob);
         // One line of text; if the reader gives up on that (it sometimes
         // returns nothing next to a heavy pen line), try the other line modes.
@@ -425,7 +427,7 @@ export async function readBands(img, w, h, { worker, minSat, pitch, vocab }) {
       const conf = readings[0].conf;
       if (text.replace(/[^\p{L}\p{N}]/gu, "").length < 2) continue;
       const y = bd.mid.at((bd.x0 + bd.x1) / 2);
-      out.push({ text, colour: bd.colour, share: bd.share, conf, words, x0: bd.x0, x1: bd.x1,
+      out.push({ text, colour: bd.colour, share: bd.share, conf, words, picture, x0: bd.x0, x1: bd.x1,
         // nothing much printed before it on its line / after it: it starts / ends the line
         starts: inkColumns(img, w, h, bd.mid, left - pitch, bd.x0 - pitch * 0.25, pitch) < pitch * 1.8,
         ends: inkColumns(img, w, h, bd.mid, bd.x1 + pitch * 0.25, right + pitch, pitch) < pitch * 1.8,
@@ -447,7 +449,13 @@ export async function readBands(img, w, h, { worker, minSat, pitch, vocab }) {
   for (const l of out) {
     const words = mendWords(l.words, known);
     l.text = tidy(words.map((x) => x.text).join(" "));
-    l.unsure = words.filter((x) => x.conf < 60 && !x.mended).map((x) => tidy(x.text)).filter((t) => t.length > 1);
+    l.unsure = words.filter((x) => x.conf < 72 && !x.mended).map((x) => tidy(x.text)).filter((t) => t.length > 1);
+    // Where each unsure word is in the line's picture, and what else it
+    // could be: the other reading, and the page's own nearest words.
+    l.unsureAt = words.filter((x) => x.conf < 72 && !x.mended && tidy(x.text).length > 1).map((x) => ({
+      text: tidy(x.text), x0: x.x0, x1: x.x1,
+      options: [...new Set([x.alt ? tidy(x.alt) : null, ...nearest(x.text, known)].filter((o) => o && o !== tidy(x.text)))].slice(0, 3),
+    }));
     delete l.words;
   }
   out.sort((a, b) => (Math.abs(a.mid - b.mid) < a.h * 0.6 ? a.x0 - b.x0 : a.mid - b.mid));
@@ -488,13 +496,15 @@ export function bandPassages(lines, textLeft, textRight) {
       else cur.text += " " + ln.text;
       cur.confs.push(ln.conf);
       cur.unsure.push(...(ln.unsure || []));
+      cur.unsureAt.push(...(ln.unsureAt || []).map((u) => ({ ...u, picture: ln.picture })));
     } else {
-      cur = { text: ln.text, colour: ln.colour, confs: [ln.conf], unsure: [...(ln.unsure || [])], y: ln.mid, head: ln.head || null };
+      cur = { text: ln.text, colour: ln.colour, confs: [ln.conf], unsure: [...(ln.unsure || [])], y: ln.mid, head: ln.head || null,
+        unsureAt: (ln.unsureAt || []).map((u) => ({ ...u, picture: ln.picture })) };
       passages.push(cur);
     }
     prev = ln;
   }
-  return passages.map((p) => ({ text: p.text, colour: p.colour, unsure: p.unsure, y: p.y, head: p.head, conf: p.confs.reduce((a, b) => a + b, 0) / p.confs.length }));
+  return passages.map((p) => ({ text: p.text, colour: p.colour, unsure: p.unsure, unsureAt: p.unsureAt, y: p.y, head: p.head, conf: p.confs.reduce((a, b) => a + b, 0) / p.confs.length }));
 }
 
 // ---------- word by word ----------
@@ -503,7 +513,10 @@ export function bandPassages(lines, textLeft, textRight) {
 function wordsOf(data) {
   const out = [];
   for (const b of data.blocks || []) for (const p of b.paragraphs || []) for (const l of p.lines || []) {
-    for (const wd of l.words || []) { const t = (wd.text || "").trim(); if (t) out.push({ text: t, conf: wd.confidence }); }
+    for (const wd of l.words || []) {
+      const t = (wd.text || "").trim();
+      if (t) out.push({ text: t, conf: wd.confidence, x0: wd.bbox ? wd.bbox.x0 : null, x1: wd.bbox ? wd.bbox.x1 : null });
+    }
   }
   if (!out.length) for (const t of (data.text || "").split(/\s+/)) if (t) out.push({ text: t, conf: data.confidence });
   return out;
@@ -524,7 +537,10 @@ export function mergeReadings(a, b) {
   const mean = (xs) => (xs.length ? xs.reduce((s, x) => s + x.conf, 0) / xs.length : -1);
   let ga = [], gb = [];
   const flush = () => {
-    if (ga.length === gb.length) ga.forEach((x, k) => out.push(x.conf >= gb[k].conf ? x : gb[k]));
+    if (ga.length === gb.length) ga.forEach((x, k) => {
+      const [win, lose] = x.conf >= gb[k].conf ? [x, gb[k]] : [gb[k], x];
+      out.push(core(lose.text) && core(lose.text) !== core(win.text) ? { ...win, alt: lose.text } : win);
+    });
     else out.push(...(mean(ga) >= mean(gb) ? ga : gb));
     ga = []; gb = [];
   };
@@ -583,7 +599,7 @@ export function mendWords(words, vocab) {
     // colour starts just after it): "ömande" for "dömande".
     if (idx === 0) {
       const whole = [...vocab.keys()].filter((k) => k.length === low.length + 1 && k.endsWith(low));
-      if (whole.length === 1) return { text: m[1] + whole[0] + m[3], conf: wd.conf, mended: true };
+      if (whole.length === 1) return { ...wd, text: m[1] + whole[0] + m[3], mended: true };
     }
     // The first word of a highlight is the one most often damaged (by the
     // edge of the colour), so it is checked even when the reader is sure.
@@ -602,6 +618,21 @@ export function mendWords(words, vocab) {
     if (p >= Math.min(low.length, best.length) - 2) return wd;
     const fixed = word[0] === word[0].toUpperCase() && word[0] !== word[0].toLowerCase()
       ? best[0].toUpperCase() + best.slice(1) : best;
-    return { text: m[1] + fixed + m[3], conf: wd.conf, mended: true };
+    return { ...wd, text: m[1] + fixed + m[3], mended: true };
   });
+}
+
+// The page's words closest to w (for suggestions), nearest first.
+function nearest(w, vocab) {
+  const low = core(w);
+  if (low.length < 3) return [];
+  const c = [];
+  for (const k of vocab.keys()) {
+    if (Math.abs(k.length - low.length) > 2) continue;
+    const d = distance(low, k);
+    if (d <= Math.max(1, Math.round(low.length / 4))) c.push([d, k]);
+  }
+  c.sort((a, b) => a[0] - b[0]);
+  const cap = /^\p{Lu}/u.test(w);
+  return c.slice(0, 2).map(([, k]) => (cap ? k[0].toUpperCase() + k.slice(1) : k));
 }

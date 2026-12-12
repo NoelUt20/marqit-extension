@@ -37,10 +37,17 @@ const citeOf = (b) => (b && hasSource(bookSource(b)) ? formatCitation(bookSource
 const views = ["scan", "result", "notes", "book"];
 let current = "scan";
 function show(name) {
+  // The notes are a drawer over the camera: the camera stays where it is.
+  if (name === "result") {
+    current = "result";
+    $("result").classList.add("open");
+    renderSession();
+    return;
+  }
+  $("result").classList.remove("open");
   current = name;
-  for (const v of views) $(v).hidden = v !== name;
+  for (const v of views) if (v !== "result") $(v).hidden = v !== name;
   if (camera) camera.pause(name !== "scan");
-  if (name === "result") renderSession();
   if (name === "notes") renderNotes();
   if (name === "book") renderBook();
   if (name === "scan") renderScanBar();
@@ -78,21 +85,40 @@ function renderQueue() {
   el.textContent = parts.join(" · ") || "";
 }
 
+// Auto: when the page is steady, sharp enough and has highlights for about
+// two thirds of a second, it is captured by itself. It then waits for the
+// picture to change (the page turned) before it captures again.
+let auto = localStorage.getItem("marqit-auto") !== "off";
+let armed = true;
+let readySince = 0;
+
 function onLiveState(s) {
   lastState = s;
+  if (current !== "scan") { readySince = 0; return; }
   const ready = s.highlights && s.steady && !s.dark;
   $("shutter").classList.toggle("ready", ready);
+  if (s.motion > 14 || !s.highlights) armed = true;
   if (s.dark) setHint("More light would help");
-  else if (!s.highlights) setHint("Point at a highlighted page");
+  else if (!s.highlights) setHint(armed ? "Point at a highlighted page" : "Captured. Turn the page.");
   else if (!s.steady) setHint("Hold still");
-  else setHint("Highlights found. Tap to capture");
+  else if (auto && !armed) setHint("Captured. Turn the page.");
+  else setHint(auto ? "Hold still…" : "Highlights found. Tap to capture");
+  if (!auto || !ready || !armed) { readySince = 0; $("shutter").classList.remove("arming"); return; }
+  if (!readySince) { readySince = Date.now(); $("shutter").classList.add("arming"); return; }
+  if (Date.now() - readySince > 700) {
+    readySince = 0;
+    armed = false;
+    $("shutter").classList.remove("arming");
+    captureFromCamera();
+  }
 }
 
 async function initCamera() {
   camera = startCamera({ video: $("video"), overlay: $("overlay"), onState: onLiveState });
   try {
-    const { width, height } = await camera.open();
+    const { width, height, torch } = await camera.open();
     $("shutter").disabled = false;
+    $("torchBtn").hidden = !torch;
     setHint("Point at a highlighted page");
     if (Math.max(width, height) < 1800) setHint("Tip: for small print, Photos → Take Photo gives a sharper picture.");
   } catch (e) {
@@ -106,6 +132,10 @@ async function initCamera() {
     $("noCamera").hidden = false;
   }
 }
+
+// Where each unsure word is in its photographed line (kept while the app
+// is open; the pictures are not stored).
+const unsureAt = new Map();
 
 // One entry per page in this session: { id, state, page, ids, error }
 let session = [];
@@ -156,12 +186,14 @@ function keepPage(entry, r) {
     };
     db.captures.push(c);
     entry.ids.push(c.id);
+    if (p.unsureAt && p.unsureAt.length) unsureAt.set(c.id, p.unsureAt);
   });
   save();
 }
 
 async function captureFromCamera() {
   if (!camera) return;
+  armed = false;
   $("shutter").disabled = true;
   const shot = await camera.capture();
   $("shutter").disabled = false;
@@ -184,13 +216,19 @@ function passageHtml(c) {
   for (const u of new Set(c.uncertain || [])) {
     if (u.length < 2) continue;
     const re = new RegExp(`(^|[\\s(«"”])(${esc(u).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})(?=$|[\\s,.;:!?)»"”])`, "g");
-    h = h.replace(re, '$1<span class="unsure">$2</span>');
+    h = h.replace(re, '$1<span class="unsure" contenteditable="false">$2</span>');
   }
   return h;
 }
 
 // Editing: the text is saved when you leave it; emptied, the passage goes.
 function editable(el, c, after) {
+  el.addEventListener("click", (e) => {
+    const u = e.target.closest(".unsure");
+    if (!u) return;
+    e.preventDefault();
+    openFix(c, u.textContent, after);
+  });
   const before = el.innerText.replace(/\s+/g, " ").trim();
   el.addEventListener("blur", () => {
     const now = el.innerText.replace(/\s+/g, " ").trim();
@@ -282,6 +320,61 @@ function renderSession() {
 
 function renderLayout() {
   document.querySelectorAll(".seg button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.layout === db.layout)));
+}
+
+// ---------- fixing an unsure word ----------
+
+let fixing = null;
+
+function closeFix() { $("fix").hidden = true; fixing = null; }
+
+async function openFix(c, word, after) {
+  const info = (unsureAt.get(c.id) || []).find((u) => u.text === word);
+  const opts = info ? info.options : [];
+  $("fixInput").value = word;
+  const box = $("fixOptions");
+  box.innerHTML = "";
+  for (const o of [word, ...opts]) {
+    const b = document.createElement("button");
+    b.textContent = o;
+    b.setAttribute("aria-pressed", String(o === word));
+    b.addEventListener("click", () => {
+      $("fixInput").value = o;
+      box.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    });
+    box.appendChild(b);
+  }
+  // The word as photographed, enlarged, with a little of what is around it.
+  const cv = $("fixCrop");
+  cv.hidden = !(info && info.picture && info.x0 != null);
+  if (!cv.hidden) {
+    const url = URL.createObjectURL(info.picture);
+    try {
+      const img = new Image(); img.src = url; await img.decode();
+      const pad = (img.height) * 1.2;
+      const x0 = Math.max(0, info.x0 - pad), x1 = Math.min(img.width, info.x1 + pad);
+      const sc = Math.max(1, 640 / (x1 - x0));
+      cv.width = Math.round((x1 - x0) * sc); cv.height = Math.round(img.height * sc);
+      const ctx = cv.getContext("2d");
+      ctx.drawImage(img, x0, 0, x1 - x0, img.height, 0, 0, cv.width, cv.height);
+      ctx.strokeStyle = "#e0a500"; ctx.lineWidth = 3;
+      ctx.strokeRect((info.x0 - x0) * sc - 4, 4, (info.x1 - info.x0) * sc + 8, cv.height - 8);
+    } finally { URL.revokeObjectURL(url); }
+  }
+  fixing = {
+    done(val) {
+      if (val && val !== word) {
+        const re = new RegExp(`(^|[^\\p{L}])${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[^\\p{L}])`, "u");
+        c.text = c.text.replace(re, `$1${val}`);
+        c.html = null;
+      }
+      c.uncertain = (c.uncertain || []).filter((u) => u !== word);
+      save();
+      closeFix();
+      after && after();
+    },
+  };
+  $("fix").hidden = false;
 }
 
 // ---------- copying ----------
@@ -392,6 +485,50 @@ function onBookInput() {
 // ---------- wiring ----------
 
 $("shutter").addEventListener("click", captureFromCamera);
+$("autoBtn").setAttribute("aria-pressed", String(auto));
+$("autoBtn").addEventListener("click", () => {
+  auto = !auto;
+  localStorage.setItem("marqit-auto", auto ? "on" : "off");
+  $("autoBtn").setAttribute("aria-pressed", String(auto));
+  armed = true;
+});
+$("torchBtn").addEventListener("click", async () => {
+  const on = $("torchBtn").getAttribute("aria-pressed") !== "true";
+  if (camera && await camera.setTorch(on)) $("torchBtn").setAttribute("aria-pressed", String(on));
+});
+
+// Pinch to zoom on the camera.
+{
+  let start = null, zoom = 1, base = 1, labelTimer = null;
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  $("scan").addEventListener("touchstart", (e) => { if (e.touches.length === 2) { start = dist(e.touches); base = zoom; } }, { passive: true });
+  $("scan").addEventListener("touchmove", async (e) => {
+    if (e.touches.length !== 2 || !start || !camera) return;
+    e.preventDefault();
+    zoom = Math.min(3, Math.max(1, base * dist(e.touches) / start));
+    const z = await camera.setZoom(zoom);
+    $("zoomLabel").hidden = false;
+    $("zoomLabel").textContent = `${z.toFixed(1)}×`;
+    clearTimeout(labelTimer);
+    labelTimer = setTimeout(() => { $("zoomLabel").hidden = true; }, 900);
+  }, { passive: false });
+  $("scan").addEventListener("touchend", () => { start = null; });
+}
+
+// Drag the notes drawer down to get back to the camera.
+{
+  let y0 = null;
+  const bar = $("result").querySelector(".bar");
+  bar.addEventListener("touchstart", (e) => { y0 = e.touches[0].clientY; }, { passive: true });
+  bar.addEventListener("touchend", (e) => {
+    if (y0 != null && e.changedTouches[0].clientY - y0 > 60) show("scan");
+    y0 = null;
+  });
+}
+
+$("fixCancel").addEventListener("click", closeFix);
+$("fix").addEventListener("click", (e) => { if (e.target === $("fix")) closeFix(); });
+$("fixSave").addEventListener("click", () => { if (fixing) fixing.done($("fixInput").value.trim()); });
 $("queue").addEventListener("click", () => show("result"));
 $("takePhoto").addEventListener("change", (e) => { readFiles(e.target.files); e.target.value = ""; show("result"); });
 $("pickPhotos").addEventListener("change", (e) => { readFiles(e.target.files); e.target.value = ""; });

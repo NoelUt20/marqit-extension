@@ -22,9 +22,14 @@
     <img id="still" alt="" hidden>
     <header class="bar top">
       <span class="wordmark">marqit</span>
-      <button id="toNotes" class="plain">Notes <span id="noteCount" class="muted"></span></button>
+      <span class="tools">
+        <button id="autoBtn" class="plain chip" aria-pressed="true">Auto</button>
+        <button id="torchBtn" class="plain chip" aria-pressed="false" hidden>Light</button>
+        <button id="toNotes" class="plain">Notes <span id="noteCount" class="muted"></span></button>
+      </span>
     </header>
     <p id="hint" class="hint">Starting the camera…</p>
+    <p id="zoomLabel" class="zoomlabel" hidden></p>
     <div id="noCamera" class="nocam" hidden>
       <p id="noCameraText">The camera isn’t available here.</p>
       <label class="btn primary">Take a photo<input id="takePhoto" type="file" accept="image/*" capture="environment" hidden></label>
@@ -38,9 +43,9 @@
   </section>
 
   <!-- Session: the pages read since you started, as notes -->
-  <section id="result" class="view sheet" hidden>
+  <section id="result" class="view sheet drawer">
     <header class="bar">
-      <button id="resultBack" class="plain">Scan</button>
+      <button id="resultBack" class="plain">Camera</button>
       <span id="resultTitle" class="title">This session</span>
       <button id="newSession" class="plain">Clear</button>
     </header>
@@ -103,6 +108,20 @@
       <p class="muted small">Everything stays on this phone. Nothing is uploaded.</p>
     </div>
   </section>
+
+  <!-- Fix an unsure word: the word as photographed, enlarged, and choices -->
+  <div id="fix" class="fix" hidden>
+    <div class="fixcard">
+      <p class="small muted">The word as photographed</p>
+      <canvas id="fixCrop"></canvas>
+      <div id="fixOptions" class="fixopts"></div>
+      <input id="fixInput" class="fixinput" autocomplete="off" autocapitalize="off" spellcheck="false" lang="sv">
+      <div class="row">
+        <button id="fixCancel" class="btn">Cancel</button>
+        <button id="fixSave" class="btn primary">Use this</button>
+      </div>
+    </div>
+  </div>
 
   <script type="module" src="app.js"></script>
 </body>

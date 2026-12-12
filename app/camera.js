@@ -12,6 +12,9 @@ const TICK = 180;          // ms between live checks
 
 export function startCamera({ video, overlay, onState }) {
   let stream = null;
+  let track = null;
+  let caps = {};
+  let digital = 1;   // zoom done by cropping, where the camera can't zoom itself
   let timer = null;
   let prev = null;
   let stopped = false;
@@ -29,9 +32,9 @@ export function startCamera({ video, overlay, onState }) {
       audio: false,
       video: { facingMode: { ideal: "environment" }, width: { ideal: 4032 }, height: { ideal: 3024 } },
     });
-    const track = stream.getVideoTracks()[0];
+    track = stream.getVideoTracks()[0];
     try {
-      const caps = track.getCapabilities ? track.getCapabilities() : {};
+      caps = track.getCapabilities ? track.getCapabilities() : {};
       const adv = {};
       if (caps.focusMode && caps.focusMode.includes("continuous")) adv.focusMode = "continuous";
       if (Object.keys(adv).length) await track.applyConstraints({ advanced: [adv] });
@@ -43,7 +46,7 @@ export function startCamera({ video, overlay, onState }) {
     small.width = GRID; small.height = Math.round((GRID * h) / w);
     overlay.width = small.width; overlay.height = small.height;
     timer = setInterval(tick, TICK);
-    return { width: w, height: h };
+    return { width: w, height: h, torch: !!caps.torch, zoom: caps.zoom || null };
   }
 
   // One live check: where is highlighter colour, is the picture moving, is
@@ -82,6 +85,7 @@ export function startCamera({ video, overlay, onState }) {
       highlights: marked / (W * H) > 0.004,
       steady: motion < 6,
       dark: light < 70,
+      motion,
     });
   }
 
@@ -105,7 +109,10 @@ export function startCamera({ video, overlay, onState }) {
 
   // Take a few full-size frames a moment apart and keep the sharpest.
   async function capture(maxSide = 2600) {
-    const w = video.videoWidth, h = video.videoHeight;
+    const fw = video.videoWidth, fh = video.videoHeight;
+    // With zoom done by cropping, only the middle of the frame is read.
+    const w = Math.round(fw / digital), h = Math.round(fh / digital);
+    const sx = (fw - w) / 2, sy = (fh - h) / 2;
     const scale = Math.min(1, maxSide / Math.max(w, h));
     const cw = Math.round(w * scale), ch = Math.round(h * scale);
     let best = null, bestScore = -1;
@@ -114,7 +121,7 @@ export function startCamera({ video, overlay, onState }) {
       const c = document.createElement("canvas");
       c.width = cw; c.height = ch;
       const ctx = c.getContext("2d", { willReadFrequently: true });
-      ctx.drawImage(video, 0, 0, cw, ch);
+      ctx.drawImage(video, sx, sy, w, h, 0, 0, cw, ch);
       const s = sharpness(ctx, cw, ch);
       if (s > bestScore) { best = { canvas: c, ctx, w: cw, h: ch }; bestScore = s; }
     }
@@ -132,5 +139,23 @@ export function startCamera({ video, overlay, onState }) {
     if (stream) stream.getTracks().forEach((t) => t.stop());
   }
 
-  return { open, capture, pause, stop };
+  async function setTorch(on) {
+    if (!track || !caps.torch) return false;
+    try { await track.applyConstraints({ advanced: [{ torch: !!on }] }); return true; } catch { return false; }
+  }
+
+  // Zoom: the camera's own where it has one, otherwise by cropping (the
+  // picture is still read at full size, so small print gets more pixels).
+  async function setZoom(z) {
+    if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+      const v = Math.min(caps.zoom.max, Math.max(caps.zoom.min, z));
+      try { await track.applyConstraints({ advanced: [{ zoom: v }] }); return v; } catch { /* fall through */ }
+    }
+    digital = Math.min(3, Math.max(1, z));
+    video.style.transform = digital > 1 ? `scale(${digital})` : "";
+    overlay.style.transform = video.style.transform;
+    return digital;
+  }
+
+  return { open, capture, pause, stop, setTorch, setZoom };
 }

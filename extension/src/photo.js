@@ -535,11 +535,16 @@ export async function readCanvas(ctx, w, h, { lang = "swe+eng", onProgress, band
     const lineConf = byLine.length ? byLine.reduce((a, x) => a + x.conf, 0) / byLine.length : 0;
     if (byLine.length && lineConf > fullConf + 3) {
       passages = byLine.map((x) => {
-        const on = x.head;
+        // Only a heading if the highlighted line really is (part of) it: most
+        // of its words are in the heading as the whole page read it.
+        const ws = (t) => t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((q) => q.length > 1);
+        const hw = x.head ? new Set(ws(x.head.text)) : null;
+        const bw = ws(x.text);
+        const on = hw && bw.length && bw.filter((q) => hw.has(q)).length >= bw.length * 0.6 ? x.head : null;
         const above = heads.filter((hd) => hd.y1 < x.y - lineH * 0.3).pop();
         return {
           // a highlighted heading is given whole, as printed
-          text: on ? on.text : x.text, html: null, colour: x.colour, uncertain: x.unsure || [],
+          text: on ? on.text : x.text, html: null, colour: x.colour, uncertain: x.unsure || [], unsureAt: on ? [] : x.unsureAt || [],
           isHeading: on ? on.level : 0,
           heading: !on && above ? { text: above.text, level: above.level } : null,
         };
