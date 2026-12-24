@@ -45,7 +45,7 @@ export async function readWithGoogle(canvas, w0, h0, w, h, token) {
   try {
     res = await fetch(URL_EU, {
       method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ requests: [{ image: { content }, features: [{ type: "DOCUMENT_TEXT_DETECTION" }] }] }),
+      body: JSON.stringify({ requests: [{ image: { content }, features: [{ type: "DOCUMENT_TEXT_DETECTION" }], imageContext: { languageHints: ["sv", "en"] } }] }),
       signal: AbortSignal.timeout(30000),
     });
   } catch (e) { throw Object.assign(new Error("google"), { why: e.name === "TimeoutError" ? "Google took too long" : explain(0) }); }
@@ -55,31 +55,54 @@ export async function readWithGoogle(canvas, w0, h0, w, h, token) {
   return wordsFrom(r.fullTextAnnotation, w / W, h / H);
 }
 
+const LATIN = /\p{Script=Latin}/gu;
+const FOREIGN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}]/u;
+
 export function wordsFrom(full, kx = 1, ky = 1) {
   const out = [];
-  let glue = false;
   // a corner at 0 is left out of Google's answer
   const span = (box, k) => { const v = ((box && box.vertices) || []).map((p) => p[k] || 0); return [Math.min(...v), Math.max(...v)]; };
-  for (const pg of (full && full.pages) || []) for (const b of pg.blocks || []) for (const p of b.paragraphs || []) for (const [wi, wd] of (p.words || []).entries()) {
-    if (!wi) glue = false;
-    const syms = wd.symbols || [];
-    if (!syms.length || !wd.boundingBox) continue;
-    const [x0, x1] = span(wd.boundingBox, "x"), [y0, y1] = span(wd.boundingBox, "y");
-    const last = syms[syms.length - 1], br = last.property && last.property.detectedBreak ? last.property.detectedBreak.type : null;
-    const word = {
-      chars: syms.map((c, i) => {
-        const [a, z] = c.boundingBox ? span(c.boundingBox, "x") : [x0 + (x1 - x0) * i / syms.length, x0 + (x1 - x0) * (i + 1) / syms.length];
-        return { ch: c.text, x: (a + z) / 2 * kx, conf: c.confidence ?? wd.confidence ?? 1 };
-      }),
-      x0: x0 * kx, x1: x1 * kx, y: (y0 + y1) / 2 * ky, h: (y1 - y0) * ky,
-      space: BREAK_SPACE.has(br), hyphen: br === "HYPHEN", eol: BREAK_LINE.has(br),
-    };
-    // Google counts a full stop as a word of its own: with no space before
-    // it, it belongs to the word it follows
-    const prev = glue && out[out.length - 1];
-    if (prev) Object.assign(prev, { chars: [...prev.chars, ...word.chars], x1: Math.max(prev.x1, word.x1), space: word.space, hyphen: word.hyphen, eol: word.eol });
-    else out.push(word);
-    glue = !br || br === "UNKNOWN";
+  for (const pg of (full && full.pages) || []) for (const b of pg.blocks || []) for (const p of b.paragraphs || []) {
+    // A table top or a cloth beside the page gets "read" too: Chinese
+    // characters, a lone O. A paragraph with hardly a letter is not print,
+    // unless it is a page number.
+    const words = (p.words || []).filter((wd) => wd.boundingBox && (wd.symbols || []).length && !wd.symbols.some((c) => FOREIGN.test(c.text)));
+    const text = words.map((wd) => wd.symbols.map((c) => c.text).join("")).join(" ");
+    if ((text.match(LATIN) || []).length < 3 && !/^\d{1,4}$/.test(text) && !/§/.test(text)) continue;
+    let glue = false;
+    for (const wd of words) {
+      const [x0, x1] = span(wd.boundingBox, "x"), [y0, y1] = span(wd.boundingBox, "y"), n = wd.symbols.length;
+      const syms = wd.symbols.map((c, i) => {
+        const [a, z] = c.boundingBox ? span(c.boundingBox, "x") : [x0 + (x1 - x0) * i / n, x0 + (x1 - x0) * (i + 1) / n];
+        const [t, u] = c.boundingBox ? span(c.boundingBox, "y") : [y0, y1];
+        return { ch: c.text, a, z, t, u, conf: c.confidence ?? wd.confidence ?? 1, br: (c.property && c.property.detectedBreak && c.property.detectedBreak.type) || null };
+      });
+      // A word split over two lines can come as one word: part it where the
+      // line breaks (a break inside it, or the next letter far back to the left).
+      const parts = [[]];
+      syms.forEach((c, i) => {
+        const prev = syms[i - 1];
+        if (prev && (BREAK_LINE.has(prev.br) || (c.a < prev.a - 2 * (prev.u - prev.t) && c.t > prev.t))) {
+          if (!prev.br) prev.br = "HYPHEN";
+          parts.push([]);
+        }
+        parts[parts.length - 1].push(c);
+      });
+      for (const part of parts) {
+        const br = part[part.length - 1].br, t = Math.min(...part.map((c) => c.t)), u = Math.max(...part.map((c) => c.u));
+        const word = {
+          chars: part.map((c) => ({ ch: c.ch, x: (c.a + c.z) / 2 * kx, conf: c.conf })),
+          x0: Math.min(...part.map((c) => c.a)) * kx, x1: Math.max(...part.map((c) => c.z)) * kx, y: (t + u) / 2 * ky, h: (u - t) * ky,
+          space: BREAK_SPACE.has(br), hyphen: br === "HYPHEN", eol: BREAK_LINE.has(br),
+        };
+        // Google counts a full stop as a word of its own: with no space before
+        // it, it belongs to the word it follows
+        const prev = glue && out[out.length - 1];
+        if (prev) Object.assign(prev, { chars: [...prev.chars, ...word.chars], x1: Math.max(prev.x1, word.x1), space: word.space, hyphen: word.hyphen, eol: word.eol });
+        else out.push(word);
+        glue = !br || br === "UNKNOWN";
+      }
+    }
   }
   return out;
 }

@@ -68,7 +68,8 @@ export function loadReader(say = () => {}) {
     const det = await ort.InferenceSession.create(new Uint8Array(detBuf), opts);
     const rec = await ort.InferenceSession.create(new Uint8Array(recBuf), opts);
     const chars = ["<blank>", ...dictText.split("\n").map((l) => l.replace(/\r$/, "")).filter((l, i, a) => !(i === a.length - 1 && l === "")), " "];
-    return { det, rec, chars };
+    const foreign = Uint8Array.from([...chars, ""], (c) => /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\u3000-\u303f]/u.test(c) ? 1 : 0);
+    return { det, rec, chars, foreign };
   })();
   loading.catch(() => { loading = null; });
   return loading;
@@ -325,16 +326,23 @@ async function readStrip(S, norm, w, h, st) {
   for (let c = 0; c < C; c++) { sum0 += a[c]; if (a[c] < 0) neg = true; }
   const soft = neg || Math.abs(sum0 - 1) > 0.01;
   const res = [];
-  let prev = 0;
+  // The model also knows Chinese, and sees it in a table top or a cloth beside
+  // the page. Mostly such characters: not a line of this book. A single one
+  // in a real line is a misread letter: the next best guess is taken.
+  let prev = 0, foreign = 0, seen = 0, last = 0;
   for (let t = 0; t < T; t++) {
     let best = 0, bv = -Infinity;
     for (let c = 0; c < C; c++) { const v = a[t * C + c]; if (v > bv) { bv = v; best = c; } }
+    if (best !== 0 && best !== last) { seen++; if (S.foreign[best]) foreign++; }
+    last = best;
+    if (S.foreign[best]) { bv = -Infinity; best = 0; for (let c = 0; c < C; c++) { const v = a[t * C + c]; if (v > bv && !S.foreign[c]) { bv = v; best = c; } } }
     let conf = bv;
     if (soft) { let s = 0; for (let c = 0; c < C; c++) s += Math.exp(a[t * C + c] - bv); conf = 1 / s; }
     if (best !== 0 && best !== prev && best < S.chars.length) res.push({ ch: S.chars[best], x: (t + 0.5) / T * Ws, conf });
     else if (best === prev && best !== 0 && res.length) res[res.length - 1].conf = Math.max(res[res.length - 1].conf, conf);
     prev = best;
   }
+  if (foreign && foreign >= seen * 0.25) return null;
   return res;
 }
 
@@ -430,15 +438,17 @@ function wordsOf(line) {
     cur.push(c);
   });
   const split = [];
-  for (const w of ws) {
+  ws.forEach((w) => {
     const lit = w.map((c) => c.hl >= 0.3);
     let cut = 0;
+    // Google sees the spaces itself: a word half in the highlight stays whole
+    if (line.words) return split.push(w);
     for (let k = 3; k < w.length - 2; k++) {
       const after = lit.slice(k), before = lit.slice(0, k);
       if ((after.every(Boolean) && !before.some(Boolean)) || (before.every(Boolean) && !after.some(Boolean))) { cut = k; break; }
     }
     if (cut) split.push(w.slice(0, cut), w.slice(cut)); else split.push(w);
-  }
+  });
   return split.map((w) => {
     const hs = w.filter((c) => c.hl >= 0.3 && c.hue);
     let colour = null, ang = null;
@@ -502,7 +512,9 @@ function assemble(lines, inCol) {
         const prev = cur && cur.words[cur.words.length - 1];
         const d = prev && prev.ang != null && w.ang != null ? Math.abs(((prev.ang - w.ang + 540) % 360) - 180) : cur && cur.colour === w.colour ? 0 : 99;
         if (cur && d < 30 && (cur.open || (i > 0 && ws[i - 1].on))) {
-          if (cur.text.endsWith("-") && cur.open && i === 0) cur.text = cur.text.slice(0, -1) + w.text;
+          // "EU-" at the end of a line keeps its hyphen: EU-domstolen
+          if (/(^|[\s(])\p{Lu}{2,}-$/u.test(cur.text) && cur.open && i === 0) cur.text += w.text;
+          else if (cur.text.endsWith("-") && cur.open && i === 0) cur.text = cur.text.slice(0, -1) + w.text;
           else cur.text += " " + w.text;
           cur.words.push(w);
         } else {
@@ -621,8 +633,8 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress, debug, google } =
   const lines = [];
   for (let n = 0; n < todo.length; n++) {
     const st = strips[todo[n]];
-    // a line Google saw nothing on is still read on the phone
-    const seq = st.words ? lineLetters(st) : await readStrip(S, P.norm, w, h, st);
+    // with Google, a "line" it read nothing on is not print (a table top, a shadow)
+    const seq = words ? (st.words ? lineLetters(st) : null) : await readStrip(S, P.norm, w, h, st);
     say("Reading", 0.15 + 0.8 * (n + 1) / todo.length);
     if (!seq || !seq.length) continue;
     lines.push({ ...st, chars: letterCells(P, w, h, st, seq), text: seq.map((c) => c.ch).join(""), cand: headCand.has(todo[n]), edge: edge.has(todo[n]), idx: todo[n], pc: pieces[todo[n]] });
@@ -740,6 +752,8 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress, debug, google } =
 
   const passages = [];
   for (const p of ps) {
+    // a lone "O" or "6" is not a note
+    if ((p.text.match(/\p{L}/gu) || []).length < 3 && !/§/.test(p.text)) continue;
     const unsure = p.words.filter((x) => x.conf < 0.6 && x.text.replace(/[^\p{L}]/gu, "").length > 1);
     const unsureAt = [];
     for (const u of unsure) unsureAt.push({ text: u.text, options: [], picture: await picOf(u.line), x0: u.x0, x1: u.x1 });
