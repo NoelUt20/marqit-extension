@@ -60,7 +60,8 @@ A web app for the iPhone (or any phone) that reads highlighted passages straight
 2. APIs & Services → Library → **Google Docs API** → Enable.
 3. OAuth consent screen → External → app name marqit → add your own Gmail as a test user.
 4. Credentials → Create credentials → OAuth client ID → Web application. Authorized JavaScript origins: `https://noelut20.github.io`. Authorized redirect URIs: `https://noelut20.github.io/marqit-extension/app/`.
-5. Put the Client ID in `app/gdocs.js` (`CLIENT_ID`).
+5. Audience → **Publish app** (status "In production"). In "Testing", Google forgets the sign-in after 7 days.
+6. Put the Client ID in `app/gdocs.js` (`CLIENT_ID`).
 
 **Read with Google (a test, off by default).** The switch in the ⋯ menu sends each page photo to Google Cloud Vision, which reads the words; which words are highlighted is still decided on the phone. It uses the same Google sign-in as Google Docs, so there is no key in this repository. Photos go to Google's EU address and are not stored there. Without a connection, or after 900 pages in a month (Google gives 1,000 free), pages are read on the phone. Setup, in the same Google Cloud project: turn on billing, enable **Cloud Vision API**, then flip the switch and allow it.
 

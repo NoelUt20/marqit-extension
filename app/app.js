@@ -409,7 +409,7 @@ async function readPage(msg, transfer, onProgress, fallback) {
   if (why || r.cloudError) {
     r.cloudError = why || r.cloudError;
     const signin = /signed out|not allowed/.test(r.cloudError);
-    docNote(`Read on the phone: ${r.cloudError}${signin ? ". Tap to sign in" : ""}`, true, signin ? () => { save(); gdocs.signIn(); } : null);
+    docNote(`Read on the phone: ${r.cloudError}${signin ? ". Tap to sign in" : ""}`, true, signin ? signInAgain : null);
   }
   return r;
 }
@@ -819,7 +819,9 @@ $("docNote").addEventListener("click", () => { if (noteTap) { const f = noteTap;
 const docUrl = () => `https://docs.google.com/document/d/${db.gdoc.id}/edit`;
 const docName = () => (db.gdoc.title ? `“${db.gdoc.title}”` : "your doc");
 const openDoc = () => window.open(docUrl(), "_blank");
-function signInAgain() { save(); gdocs.signIn({ quiet: gdocs.granted() }); }
+// Without a screen when Google allows it. If it just said no to that, the
+// next tap goes to the ordinary sign-in instead of failing the same way again.
+function signInAgain() { save(); gdocs.signIn({ quiet: gdocs.granted() && !gdocs.why() }); }
 function askSignIn() {
   $("sendDoc").hidden = false;
   $("sendDoc").textContent = "Sign in to send";
@@ -1042,7 +1044,7 @@ function renderBook() {
   renderGdoc();
   if (camera && camera.info) {
     const i = camera.info();
-    $("camInfo").textContent = `Camera: ${i.width}×${i.height}, flash ${i.torch ? "yes" : "no"}, zoom ${i.zoom}${i.label ? `, ${i.label}` : ""}. Version ${$("version").textContent}.`;
+    $("camInfo").textContent = `Camera: ${i.width}×${i.height}, flash ${i.torch ? "yes" : "no"}, zoom ${i.zoom}${i.label ? `, ${i.label}` : ""}. Version ${$("version").textContent}.${gdocs.why() ? ` Google sign-in: ${gdocs.why()}.` : ""}`;
   }
   const b = activeBook();
   const f = $("bookForm");
@@ -1117,7 +1119,7 @@ $("gdocPhotosRow").addEventListener("click", () => {
 $("gdocAgain").addEventListener("click", () => sendToDoc(true, true));
 $("toDoc").addEventListener("click", () => show("doc"));
 $("docBack").addEventListener("click", () => { renderScanBar(); show("scan"); });
-$("gdocConnect").addEventListener("click", () => { save(); gdocs.signIn(); });
+$("gdocConnect").addEventListener("click", () => { save(); gdocs.signIn({ choose: true }); });
 const showReader = () => {
   $("readerVal").textContent = reader === "new" ? "New" : "Classic";
   $("readerBtn").setAttribute("aria-pressed", String(reader === "new"));
@@ -1128,7 +1130,7 @@ $("cloudBtn").addEventListener("click", () => {
   localStorage.setItem("marqit-cloud", gdocs.cloudOn() ? "0" : "1");
   renderCloud();
   // the first time: Google asks you to allow it
-  if (gdocs.cloudOn() && !gdocs.visionToken()) { save(); gdocs.signIn(); }
+  if (gdocs.cloudOn() && !gdocs.visionToken()) signInAgain();
 });
 $("readerBtn").addEventListener("click", () => {
   reader = reader === "new" ? "classic" : "new";
@@ -1204,6 +1206,16 @@ $("sharePage").addEventListener("click", async () => {
 });
 document.querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => { db.layout = b.dataset.layout; save(); renderLayout(); }));
 document.addEventListener("visibilitychange", () => { if (camera) camera.pause(document.hidden || current !== "scan"); });
+// Choosing photos can look like leaving the app: never sign in under it.
+let picking = false;
+$("pickPhotos").addEventListener("click", () => { picking = true; });
+for (const ev of ["change", "cancel"]) $("pickPhotos").addEventListener(ev, () => { picking = false; });
+// Back in the app with the key run out or nearly: fetch a new one now, while
+// nothing is being read and no pages are waiting to be copied.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || reading || queue.length || session.length || sending || row || picking) return;
+  if ((gdocOn() || gdocs.cloudOn()) && gdocs.minutesLeft() < 15 && gdocs.granted() && !gdocs.why()) signInAgain();
+});
 
 const hadController = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
 if ("serviceWorker" in navigator && location.protocol === "https:") {
@@ -1224,13 +1236,13 @@ if (back === "token" && gdocOn()) {
   sendToDoc();
 } else if (back === "consent" && gdocOn()) {
   askSignIn();
-} else if (gdocOn() && db.gdoc.auto !== false && !gdocs.token() && gdocs.granted() && !gdocs.triedThisLaunch()) {
+} else if (gdocOn() && db.gdoc.auto !== false && !gdocs.token() && gdocs.granted() && !gdocs.why() && !gdocs.triedThisLaunch()) {
   // Google's key lasts an hour: fetch a new one now, before you start
   // scanning, so every page goes into the doc as it is read.
   signInAgain();
 }
-else if (!back && gdocs.cloudOn() && !gdocs.visionToken() && gdocs.granted() && !gdocs.triedThisLaunch()) signInAgain();
-if (back && gdocs.cloudOn() && !gdocs.visionToken()) docNote("Google reading is not allowed yet. Tap to sign in and tick every box", true, () => { save(); gdocs.signIn(); });
+else if (!back && gdocs.cloudOn() && !gdocs.visionToken() && gdocs.granted() && !gdocs.why() && !gdocs.triedThisLaunch()) signInAgain();
+if (back && gdocs.cloudOn() && !gdocs.visionToken()) docNote("Google reading is not allowed yet. Tap to sign in and tick every box", true, () => { save(); gdocs.signIn({ consent: true }); });
 $("sendDoc").hidden = !gdocOn();
 
 renderScanBar();
