@@ -12,6 +12,9 @@ export const CLIENT_ID = "338011403465-piclhmfgepgm1g78601aq4gpqqup5otm.apps.goo
 // your Drive just long enough for Google Docs to copy it into the doc (the
 // app can only see files it made itself).
 const SCOPE = "https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/drive.file";
+// cloud-vision: only asked for when "Read with Google" is switched on.
+const VISION = "https://www.googleapis.com/auth/cloud-vision";
+export const cloudOn = () => localStorage.getItem("marqit-cloud") === "1";
 const KEY = "marqit-gdoc";
 
 export const ready = () => !!CLIENT_ID;
@@ -33,6 +36,9 @@ export function token() {
   return t.token && t.until > Date.now() + 60000 ? t.token : null;
 }
 
+// The key, if it also allows reading photos (you can say no to that part).
+export function visionToken() { return (store().scope || "").split(" ").includes(VISION) ? token() : null; }
+
 // Back from Google's sign-in page: the key is in the address (#access_token=…).
 // Returns "token", "consent" (a quiet sign-in needs you to tap Allow
 // again) or false.
@@ -41,7 +47,7 @@ export function takeTokenFromUrl() {
   sessionStorage.removeItem(TRY);
   if (location.hash.includes("access_token=")) {
     const p = new URLSearchParams(location.hash.slice(1));
-    keep({ token: p.get("access_token"), until: Date.now() + (Number(p.get("expires_in")) || 3600) * 1000 });
+    keep({ token: p.get("access_token"), until: Date.now() + (Number(p.get("expires_in")) || 3600) * 1000, scope: p.get("scope") || "" });
     localStorage.setItem(GRANTED, "1");
     history.replaceState(null, "", location.pathname + location.search);
     return "token";
@@ -63,7 +69,7 @@ export function triedThisLaunch() { return !!sessionStorage.getItem(TRIED); }
 export function signIn({ quiet = false } = {}) {
   const redirect = location.origin + location.pathname;
   const q = new URLSearchParams({
-    client_id: CLIENT_ID, redirect_uri: redirect, response_type: "token", scope: SCOPE,
+    client_id: CLIENT_ID, redirect_uri: redirect, response_type: "token", scope: cloudOn() ? `${SCOPE} ${VISION}` : SCOPE,
     include_granted_scopes: "true", prompt: quiet ? "none" : "consent",
   });
   sessionStorage.setItem(TRY, quiet ? "quiet" : "consent");
