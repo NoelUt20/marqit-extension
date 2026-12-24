@@ -21,7 +21,7 @@ export const ready = () => !!CLIENT_ID;
 
 // Kept until it runs out (about an hour), also when the app is closed and
 // opened again from the home screen.
-const TRY = "marqit-gsi-try", TRIED = "marqit-gsi-tried", GRANTED = "marqit-gsi-granted";
+const TRY = "marqit-gsi-try", TRIED = "marqit-gsi-tried", GRANTED = "marqit-gsi-granted", WHO = "marqit-gsi-who", WHY = "marqit-gsi-why";
 function store() { try { return JSON.parse(localStorage.getItem(KEY) || sessionStorage.getItem(KEY) || "{}"); } catch { return {}; } }
 function keep(v) { localStorage.setItem(KEY, JSON.stringify(v)); }
 
@@ -49,29 +49,53 @@ export function takeTokenFromUrl() {
     const p = new URLSearchParams(location.hash.slice(1));
     keep({ token: p.get("access_token"), until: Date.now() + (Number(p.get("expires_in")) || 3600) * 1000, scope: p.get("scope") || "" });
     localStorage.setItem(GRANTED, "1");
+    localStorage.removeItem(WHY);
+    // what has been allowed so far, so a later sign-in need not ask again
+    if (cloudOn()) localStorage.setItem(ALLOWED, visionToken() ? "1" : "0");
+    remember();
     history.replaceState(null, "", location.pathname + location.search);
     return "token";
   }
   if (location.hash.includes("error=")) {
+    // Google's own word for why it had to ask ("login_required", …)
+    if (tried === "quiet") localStorage.setItem(WHY, new URLSearchParams(location.hash.slice(1)).get("error") || "");
     history.replaceState(null, "", location.pathname + location.search);
     return tried === "quiet" ? "consent" : false;
   }
   return false;
 }
 
-// Signed in before on this phone: a new key can be fetched without asking.
-export function granted() { return localStorage.getItem(GRANTED) === "1" || !!store().token; }
+// Which Google account it was. Without this, a phone with two accounts gets
+// asked to choose one every time. Kept on this phone only.
+async function remember() {
+  try {
+    const d = await drive("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)");
+    if (d.user && d.user.emailAddress) localStorage.setItem(WHO, d.user.emailAddress);
+  } catch { /* the sign-in works without it */ }
+}
+export const why = () => localStorage.getItem(WHY) || "";
+export function minutesLeft() { return token() ? (store().until - Date.now()) / 60000 : 0; }
+
+// Everything asked for now was allowed before on this phone: a new key can be
+// fetched without asking.
+const ALLOWED = "marqit-gsi-vision";
+export function granted() { return (localStorage.getItem(GRANTED) === "1" || !!store().token) && (!cloudOn() || localStorage.getItem(ALLOWED) === "1" || !!visionToken()); }
 export function triedThisLaunch() { return !!sessionStorage.getItem(TRIED); }
 
 // Go to Google's sign-in page; it comes back to the app.
 // quiet: no questions if you allowed it before (Google's key lasts an hour;
 // this fetches a new one in a second or two, with no screen to tap through).
-export function signIn({ quiet = false } = {}) {
+export function signIn({ quiet = false, consent = false, choose = false } = {}) {
   const redirect = location.origin + location.pathname;
   const q = new URLSearchParams({
     client_id: CLIENT_ID, redirect_uri: redirect, response_type: "token", scope: cloudOn() ? `${SCOPE} ${VISION}` : SCOPE,
-    include_granted_scopes: "true", prompt: quiet ? "none" : "consent",
-  });
+    include_granted_scopes: "true",   });
+  // quiet: no screen at all. Otherwise Google asks only for what is new;
+  // the full consent screen comes back only if a box was left unticked.
+  if (quiet) q.set("prompt", "none"); else if (consent) q.set("prompt", "consent");
+  const who = localStorage.getItem(WHO);
+  if (who && !choose) q.set("login_hint", who);
+  if (choose) q.set("prompt", "select_account");
   sessionStorage.setItem(TRY, quiet ? "quiet" : "consent");
   sessionStorage.setItem(TRIED, "1");
   location.assign(`https://accounts.google.com/o/oauth2/v2/auth?${q}`);
