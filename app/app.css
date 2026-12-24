@@ -303,6 +303,7 @@ label.side { display: inline-block; padding: 6px 0; cursor: pointer; }
 .mrow { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; padding: 15px 16px;
   background: none; border: 0; border-bottom: 1px solid #ffffff14; color: #f5f5f5; font-size: 16px; text-align: left; cursor: pointer; }
 .mrow:last-child { border-bottom: 0; }
+.mnote { display: block; margin-top: 3px; font-size: 12px; line-height: 1.35; color: #8c8c8c; text-align: left; }
 .mrow:active { background: #ffffff10; }
 .mrow .val { color: #8c8c8c; font-size: 14px; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sw { width: 42px; height: 26px; border-radius: 13px; background: #3a3a3a; position: relative; flex: none; transition: background .2s; }

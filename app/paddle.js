@@ -1,5 +1,6 @@
 // The "new reader": PaddleOCR PP-OCRv6 small (Apache-2.0) run on the phone
-// with ONNX Runtime Web. Nothing leaves the phone.
+// with ONNX Runtime Web. Nothing leaves the phone, unless "Read with Google"
+// is on: then step 3 is done by Google (cloud.js) and the rest is the same.
 //
 // 1. Light: the paper's own colour is measured in 64-pixel tiles and divided
 //    out, so warm, dim or shadowed pages all look like white paper.
@@ -17,6 +18,7 @@
 
 import * as ort from "./lib/ort/ort.wasm.min.mjs";
 import { toCanvas, findPageNumber } from "../extension/src/photo.js";
+import { readWithGoogle, placeWords, lineLetters } from "./cloud.js";
 
 const LONG_SIDE = 2048;
 const here = (p) => new URL(p, import.meta.url).href;
@@ -523,7 +525,8 @@ function assemble(lines, inCol) {
 
 // ---------- the whole page ----------
 
-export async function readCanvasNew(ctx, w0, h0, { onProgress, debug } = {}) {
+// google: a Google sign-in key; the words are then read by Google Cloud Vision.
+export async function readCanvasNew(ctx, w0, h0, { onProgress, debug, google } = {}) {
   const say = (stage, progress = null) => onProgress && onProgress({ stage, progress });
   const S = await loadReader(say);
   say("Reading", 0);
@@ -538,11 +541,17 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress, debug } = {}) {
   } else px = ctx.getImageData(0, 0, w, h).data;
 
   const T0 = performance.now(), tm = {};
+  // asked first, so Google reads while the phone looks for lines and colour
+  let cloudError = null;
+  const asked = google ? readWithGoogle(ctx.canvas, w0, h0, w, h, google).catch((e) => { cloudError = e.why || String(e.message || e); return null; }) : null;
   const P = colourPlanes(px, w, h);
   tm.colour = performance.now() - T0;
   say("Reading", 0.1);
   const strips = await detectLines(S, P.norm, w, h);
   tm.detect = performance.now() - T0 - tm.colour;
+  const words = asked && await asked;
+  if (words) placeWords(words, strips);
+  if (google) tm.google = performance.now() - T0 - tm.colour - tm.detect;
   // Only lines with some highlighter are read, plus the top and bottom lines
   // (page number). The threshold is set from every line on the page.
   const pieces = strips.map((st) => stripPieces(P, w, h, st));
@@ -603,14 +612,17 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress, debug } = {}) {
     const st = strips[i], up = k > 0 ? st.yd - strips[byY[k - 1]].yd : 1e9, down = k + 1 < byY.length ? strips[byY[k + 1]].yd - st.yd : 1e9;
     const tall = st.h >= bodyH * 1.18 && st.h <= bodyH * 3;
     const apart = up >= bodyH * 2.2 && st.x1 - st.x0 < wide * 0.85 && down < bodyH * 3.5;
-    if (tall || apart) headCand.add(i);
+    // a line of text the detector cut in two (at the edge of a highlight) is not a heading
+    const cut = strips.some((o) => o !== st && inCol(o) && !(o.x1 - o.x0 < 3.5 * o.h) && Math.abs(o.yd - st.yd) < 0.5 * st.h);
+    if ((tall || apart) && !cut) headCand.add(i);
   });
   // headCand may hold highlighted lines too: a highlighted heading is a heading
   const todo = strips.map((st, i) => i).filter((i) => edge.has(i) || lit.has(i) || headCand.has(i)).slice(0, 80);
   const lines = [];
   for (let n = 0; n < todo.length; n++) {
     const st = strips[todo[n]];
-    const seq = await readStrip(S, P.norm, w, h, st);
+    // a line Google saw nothing on is still read on the phone
+    const seq = st.words ? lineLetters(st) : await readStrip(S, P.norm, w, h, st);
     say("Reading", 0.15 + 0.8 * (n + 1) / todo.length);
     if (!seq || !seq.length) continue;
     lines.push({ ...st, chars: letterCells(P, w, h, st, seq), text: seq.map((c) => c.ch).join(""), cand: headCand.has(todo[n]), edge: edge.has(todo[n]), idx: todo[n], pc: pieces[todo[n]] });
@@ -739,7 +751,7 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress, debug } = {}) {
   }
   const page = rowPage || findPageNumber(lines.map((l) => ({ text: l.text, mid: l.y / s, conf: 90 })), h0);
   tm.total = performance.now() - T0;
-  const out = { page, chapter, heads, passages, engine: "new", timings: tm, lines: lines.length, threshold: t };
+  const out = { page, chapter, heads, passages, engine: words ? "google" : "new", cloudError, timings: tm, lines: lines.length, threshold: t };
   if (debug) out.debug = { headConf, col: [colL, colR], cs: colIdx.map((i) => [Math.round(strips[i].yd), Math.round(strips[i].x0), Math.round(strips[i].x1), Math.round(strips[i].h)]).join(' '), headRow, footText, footY, ps: ps.map((p) => ({ text: p.text, str: p.words.map((w) => Math.round(w.ang)), y: Math.round(p.words[0].line.yd), x: Math.round(p.words[0].x0 + p.words[0].line.x0) })), q: (() => { const v = Float64Array.from(pieces.flat()).sort(); return [0.5, 0.75, 0.9, 0.95, 0.98, 0.99].map((k) => +v[Math.floor((v.length - 1) * k)].toFixed(2)); })(), w, h, bodyH, colL, colR, lines: lines.map((l) => ({ y: Math.round(l.yd), x0: Math.round(l.x0), x1: Math.round(l.x1), h: +l.h.toFixed(1), hl: +(l.chars.reduce((a, c) => a + c.hl, 0) / Math.max(1, l.chars.length)).toFixed(2), cand: l.cand, edge: l.edge, pm: +median(l.pc).toFixed(1), p9: +(Float64Array.from(l.pc).sort()[Math.floor(l.pc.length * 0.9)] || 0).toFixed(1), text: l.text })) };
   return out;
 }

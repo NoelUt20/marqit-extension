@@ -322,6 +322,7 @@ async function pump() {
     job.entry.ms = Math.round(performance.now() - t0);
     job.entry.engine = r.engine || "classic";
     job.entry.fellBack = !!r.fellBack;
+    job.entry.cloudError = r.cloudError || null;
     keepPage(job.entry, r);
     job.entry.state = "done";
     if (photosOn() && pictures.has(job.entry.id)) {
@@ -378,13 +379,43 @@ function keepPage(entry, r) {
 // If the new one fails (old phone, out of memory), the classic one takes over.
 let reader = localStorage.getItem("marqit-reader") === "classic" ? "classic" : "new";
 function readWith(newRun, classicRun) {
-  if (reader !== "new") return async (onProgress) => ({ ...(await classicRun(onProgress)), engine: "classic" });
+  if (reader !== "new" && !gdocs.cloudOn()) return async (onProgress) => ({ ...(await classicRun(onProgress)), engine: "classic" });
   return async (onProgress) => {
     try { return await newRun(onProgress); } catch (e) {
       console.error("new reader failed, using classic", e);
       return { ...(await classicRun(onProgress)), engine: "classic", fellBack: true };
     }
   };
+}
+
+// "Read with Google" (a test): the words are read by Google Cloud Vision, the
+// highlights are still found on the phone. Google gives 1,000 pages a month
+// for free; marqit stops at 900 and reads on the phone for the rest of it.
+const CLOUD_MAX = 900;
+const cloudUsed = () => { const [m, n] = (localStorage.getItem("marqit-cloud-used") || "").split(":"); return m === new Date().toISOString().slice(0, 7) ? +n || 0 : 0; };
+// The key for one page, counted; or why this page is read on the phone.
+function cloudKey() {
+  if (!gdocs.cloudOn()) return {};
+  const google = gdocs.visionToken();
+  if (!google) return { why: "signed out of Google" };
+  if (cloudUsed() >= CLOUD_MAX) return { why: `${CLOUD_MAX} pages used this month` };
+  localStorage.setItem("marqit-cloud-used", `${new Date().toISOString().slice(0, 7)}:${cloudUsed() + 1}`);
+  renderCloud();
+  return { google };
+}
+async function readPage(msg, transfer, onProgress, fallback) {
+  const { google, why } = cloudKey();
+  const r = await readInWorker({ ...msg, google }, transfer, onProgress, () => fallback(google));
+  if (why || r.cloudError) {
+    r.cloudError = why || r.cloudError;
+    const signin = /signed out|not allowed/.test(r.cloudError);
+    docNote(`Read on the phone: ${r.cloudError}${signin ? ". Tap to sign in" : ""}`, true, signin ? () => { save(); gdocs.signIn(); } : null);
+  }
+  return r;
+}
+function renderCloud() {
+  $("cloudBtn").setAttribute("aria-pressed", String(gdocs.cloudOn()));
+  $("cloudNote").textContent = `Test. Sends each page photo to Google in the EU, which doesn’t store it.${gdocs.cloudOn() ? ` ${cloudUsed()} of ${CLOUD_MAX} pages used this month.` : ""}`;
 }
 
 async function captureFromCamera() {
@@ -403,7 +434,7 @@ async function captureFromCamera() {
   enqueue(readWith(
     async (onProgress) => {
       const bitmap = await createImageBitmap(shot.canvas);
-      return readInWorker({ bitmap }, [bitmap], onProgress, async () => (await paddle()).readCanvasNew(shot.ctx, shot.w, shot.h, { onProgress }));
+      return readPage({ bitmap }, [bitmap], onProgress, async (google) => (await paddle()).readCanvasNew(shot.ctx, shot.w, shot.h, { onProgress, google }));
     },
     (onProgress) => readCanvas(shot.ctx, shot.w, shot.h, { bands: true, onProgress }),
   ), pic);
@@ -435,7 +466,7 @@ async function captureImage() {
 
 function readFiles(files) {
   for (const f of [...files]) enqueue(readWith(
-    async (onProgress) => readInWorker({ blob: f }, [], onProgress, async () => (await paddle()).readPhotoNew(f, { onProgress })),
+    async (onProgress) => readPage({ blob: f }, [], onProgress, async (google) => (await paddle()).readPhotoNew(f, { onProgress, google })),
     (onProgress) => readPhoto(f, { onProgress }),
   ), Promise.resolve(f));
 }
@@ -674,7 +705,7 @@ function renderSession() {
     const head = document.createElement("div");
     head.className = "pagehead";
     if (pg.state === "done") {
-      const how = pg.ms ? `<span class="readinfo">${pg.engine === "new" ? "New reader" : pg.fellBack ? "Classic (new failed)" : "Classic reader"} · ${(pg.ms / 1000).toFixed(1)} s</span>` : "";
+      const how = pg.ms ? `<span class="readinfo">${pg.engine === "google" ? "Google" : pg.cloudError ? "Phone, not Google" : pg.engine === "new" ? "New reader" : pg.fellBack ? "Classic (new failed)" : "Classic reader"} · ${(pg.ms / 1000).toFixed(1)} s</span>` : "";
       head.innerHTML = `<span>Page <input class="page" inputmode="numeric" placeholder="–" aria-label="Page number" value="${esc(pg.page)}"></span>${how}${pictures.has(pg.id) ? '<button class="plain small savepic" style="text-decoration:underline;font-size:13px">Save picture</button>' : ""}`;
       const sp = head.querySelector(".savepic");
       if (sp) sp.addEventListener("click", async () => {
@@ -1092,6 +1123,13 @@ const showReader = () => {
   $("readerBtn").setAttribute("aria-pressed", String(reader === "new"));
 };
 showReader();
+renderCloud();
+$("cloudBtn").addEventListener("click", () => {
+  localStorage.setItem("marqit-cloud", gdocs.cloudOn() ? "0" : "1");
+  renderCloud();
+  // the first time: Google asks you to allow it
+  if (gdocs.cloudOn() && !gdocs.visionToken()) { save(); gdocs.signIn(); }
+});
 $("readerBtn").addEventListener("click", () => {
   reader = reader === "new" ? "classic" : "new";
   localStorage.setItem("marqit-reader", reader);
@@ -1191,6 +1229,8 @@ if (back === "token" && gdocOn()) {
   // scanning, so every page goes into the doc as it is read.
   signInAgain();
 }
+else if (!back && gdocs.cloudOn() && !gdocs.visionToken() && gdocs.granted() && !gdocs.triedThisLaunch()) signInAgain();
+if (back && gdocs.cloudOn() && !gdocs.visionToken()) docNote("Google reading is not allowed yet. Tap to sign in and tick every box", true, () => { save(); gdocs.signIn(); });
 $("sendDoc").hidden = !gdocOn();
 
 renderScanBar();
