@@ -349,12 +349,25 @@ function keepPage(entry, r) {
   const at = Date.now();
   // No page number found (many books print it only at the foot, or not on
   // a chapter's first page): the page after the one captured before it.
-  let page = r.page || "";
+  let page = /^0+$/.test(r.page || "") ? "" : r.page || "";
+  // A stray digit read as the page ("3" among pages 532–546): not believed
+  // when two or more pages read before it are all far away.
+  const others = session.filter((p) => p !== entry && p.book === entry.book && p.state === "done" && /^\d+$/.test(p.page || "")).map((p) => +p.page);
+  if (page && page.length < 3 && others.length > 1 && others.every((n) => n - page > 100)) page = "";
   if (!page) {
     const prev = [...session].reverse().find((p) => p !== entry && p.state === "done" && /^\d+$/.test(p.page || ""));
     if (prev) page = String(+prev.page + 1);
   }
   entry.page = page;
+  // The same the other way round: a stray digit on the first pages, seen for
+  // what it is once two later pages agree. No number is better than a wrong one.
+  if (page.length > 2 && others.some((n) => Math.abs(n - page) <= 100)) {
+    for (const p of session) {
+      if (p === entry || p.typed || p.book !== entry.book || p.state !== "done" || !/^\d{1,2}$/.test(p.page || "") || page - p.page <= 100) continue;
+      p.page = "";
+      for (const id of p.ids) { const c = capById(id); if (c) c.page = ""; }
+    }
+  }
   // The page's own headings go into the outline too, highlighted or not
   // ("3.2.2 Riksdagen" with nothing under it yet), in their place on the page.
   let items = r.passages;
@@ -705,7 +718,7 @@ function renderSession() {
     const head = document.createElement("div");
     head.className = "pagehead";
     if (pg.state === "done") {
-      const how = pg.ms ? `<span class="readinfo">${pg.engine === "google" ? "Google" : pg.cloudError ? "Phone, not Google" : pg.engine === "new" ? "New reader" : pg.fellBack ? "Classic (new failed)" : "Classic reader"} · ${(pg.ms / 1000).toFixed(1)} s</span>` : "";
+      const how = pg.ms ? `<span class="readinfo">${pg.engine === "google" ? "Google" : pg.cloudError ? `Phone, not Google: ${esc(pg.cloudError)}` : pg.engine === "new" ? "New reader" : pg.fellBack ? "Classic (new failed)" : "Classic reader"} · ${(pg.ms / 1000).toFixed(1)} s</span>` : "";
       head.innerHTML = `<span>Page <input class="page" inputmode="numeric" placeholder="–" aria-label="Page number" value="${esc(pg.page)}"></span>${how}${pictures.has(pg.id) ? '<button class="plain small savepic" style="text-decoration:underline;font-size:13px">Save picture</button>' : ""}`;
       const sp = head.querySelector(".savepic");
       if (sp) sp.addEventListener("click", async () => {
@@ -717,6 +730,7 @@ function renderSession() {
       });
       head.querySelector("input").addEventListener("change", (e) => {
         pg.page = e.target.value.trim();
+        pg.typed = true;
         for (const id of pg.ids) { const c = capById(id); if (c) c.page = pg.page; }
         save();
       });
@@ -983,9 +997,10 @@ function buildCopy(caps) {
   return buildDoc(caps, (bookId) => citeOf(db.books.find((b) => b.id === bookId)), db.layout, (c) => imageUrls.get(c.imageId));
 }
 
-async function copyCaptures(caps, toast) {
+async function copyCaptures(caps, toast, foot = "") {
   if (!caps.length) { toast.textContent = "Nothing to copy yet."; return; }
-  const { text, html } = buildCopy(caps);
+  let { text, html } = buildCopy(caps);
+  if (foot) { text += `\n\n${foot}`; html += `<p>${esc(foot)}</p>`; }
   try {
     if (window.ClipboardItem && navigator.clipboard.write) {
       await navigator.clipboard.write([new ClipboardItem({
@@ -1192,7 +1207,15 @@ $("bookNew").addEventListener("click", () => { db.activeBook = null; save(); ren
 $("bookForm").addEventListener("input", onBookInput);
 $("bookForm").addEventListener("submit", (e) => { e.preventDefault(); show("scan"); });
 $("search").addEventListener("input", renderNotes);
-$("copyPage").addEventListener("click", () => copyCaptures(sessionCaptures(), $("toast")));
+// While "Read with Google" is on: who read each page goes along with the copied
+// notes, so a page read on the phone is never taken for Google's work.
+function whoRead() {
+  if (!gdocs.cloudOn()) return "";
+  const done = session.filter((p) => p.state === "done" && p.ms), g = done.filter((p) => p.engine === "google").length;
+  const why = [...new Set(done.map((p) => p.cloudError).filter(Boolean))];
+  return `[marqit ${$("version").textContent}: Google read ${g} of ${done.length} page${done.length === 1 ? "" : "s"}${why.length ? `; on the phone because: ${why.join(", ")}` : ""}]`;
+}
+$("copyPage").addEventListener("click", () => copyCaptures(sessionCaptures(), $("toast"), whoRead()));
 $("notesCopy").addEventListener("click", () => {
   const q = $("search").value.trim().toLowerCase();
   copyCaptures(db.captures.filter((c) => !q || c.text.toLowerCase().includes(q)), $("toast2"));
