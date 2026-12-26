@@ -73,7 +73,7 @@ function bookCite(src, style) {
     return render([
       { t: `${noDots(authors)}, ` },
       { t: title, i: true },
-      { t: ` (${ed}${pub})${pin ? " " + pin : ""}.` },
+      { t: `${ed || pub ? ` (${ed}${pub})` : ""}${pin ? " " + pin : ""}.` },
     ]);
   }
   if (style === "APA") {
@@ -85,7 +85,7 @@ function bookCite(src, style) {
   return render([
     { t: `${authors}, ` },
     { t: title, i: true },
-    { t: `${pin ? " " + pin : ""} (${ed}${src.year || ""}).` },
+    { t: `${pin ? " " + pin : ""}${ed || src.year ? ` (${ed}${src.year || ""})` : ""}.` },
   ]);
 }
 
