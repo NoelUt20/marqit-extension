@@ -29,7 +29,10 @@ const MODELS = {
 };
 
 ort.env.wasm.wasmPaths = here("lib/ort/");
-ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+// Several processor cores at once, where the browser allows it (sw.js sends the
+// headers that takes). "?threads=1" on the worker's address turns it off.
+const THREADS = self.crossOriginIsolated && !/[?&]threads=1\b/.test(self.location.search) ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+ort.env.wasm.numThreads = THREADS;
 // on the page itself, the reading runs in a worker so the screen never freezes
 ort.env.wasm.proxy = typeof document !== "undefined";
 
@@ -53,6 +56,22 @@ async function fetchWithProgress(url, onBytes) {
   return out.buffer;
 }
 
+// Every extra core gets its own worker, all started at once. Safari can fail to
+// load several worker scripts at the same time through a service worker
+// (webkit.org/b/322883), so they start from a copy in memory. The engine is
+// fetched here too, so that the time limit covers only starting it: should a
+// worker never answer, the reader starts again on one core.
+async function prepareThreads() {
+  const get = async (p) => { const r = await fetch(here(p)); if (!r.ok) throw new Error(`engine ${r.status}`); return r; };
+  const [mjs, wasm] = await Promise.all([
+    get("lib/ort/ort-wasm-simd-threaded.mjs").then((r) => r.text()),
+    get("lib/ort/ort-wasm-simd-threaded.wasm").then((r) => r.arrayBuffer()),
+  ]);
+  ort.env.wasm.wasmBinary = wasm;
+  ort.env.wasm.wasmPaths = { mjs: URL.createObjectURL(new Blob([mjs], { type: "text/javascript" })) };
+  ort.env.wasm.initTimeout = 15000;
+}
+
 export function loadReader(say = () => {}) {
   if (loading) return loading;
   loading = (async () => {
@@ -62,10 +81,16 @@ export function loadReader(say = () => {}) {
     const [detBuf, recBuf, dictText] = await Promise.all([
       fetchWithProgress(MODELS.det, tick), fetchWithProgress(MODELS.rec, tick),
       fetch(MODELS.dict).then((r) => r.text()),
+      THREADS > 1 ? prepareThreads() : null,
     ]);
     say("Starting the new reader");
     const opts = { executionProviders: ["wasm"], graphOptimizationLevel: "all" };
-    const det = await ort.InferenceSession.create(new Uint8Array(detBuf), opts);
+    let det;
+    try { det = await ort.InferenceSession.create(new Uint8Array(detBuf), opts); } catch (e) {
+      // the engine can't be started twice in one worker: app.js starts a new one
+      if (THREADS > 1) e.threads = true;
+      throw e;
+    }
     const rec = await ort.InferenceSession.create(new Uint8Array(recBuf), opts);
     const chars = ["<blank>", ...dictText.split("\n").map((l) => l.replace(/\r$/, "")).filter((l, i, a) => !(i === a.length - 1 && l === "")), " "];
     const foreign = Uint8Array.from([...chars, ""], (c) => /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\u3000-\u303f]/u.test(c) ? 1 : 0);
@@ -84,24 +109,32 @@ function median(a) {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 
+// The value at place n (from 0) of a sorted list, from the counts of each value.
+function nth(counts, n) {
+  let v = 0;
+  for (let seen = counts[0]; seen <= n; seen += counts[++v]);
+  return v;
+}
+
 // Paper colour per 64-px tile: the middle colour of the brightest 30% of pixels.
 function paperGrid(px, w, h, T = 64) {
   const gx = Math.ceil(w / T), gy = Math.ceil(h / T);
   const grid = [new Float32Array(gx * gy), new Float32Array(gx * gy), new Float32Array(gx * gy)];
+  const sums = new Uint32Array(766), hist = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)];
   for (let i = 0; i < gy; i++) {
     for (let j = 0; j < gx; j++) {
-      const sums = [], rs = [], gs = [], bs = [];
-      for (let y = i * T; y < Math.min(h, (i + 1) * T); y++) {
-        for (let x = j * T; x < Math.min(w, (j + 1) * T); x++) {
-          const k = (y * w + x) * 4;
-          rs.push(px[k]); gs.push(px[k + 1]); bs.push(px[k + 2]); sums.push(px[k] + px[k + 1] + px[k + 2]);
-        }
+      // colours are whole numbers 0-255, so counting them gives the same
+      // middle value as sorting, many times faster
+      const y1 = Math.min(h, (i + 1) * T), x1 = Math.min(w, (j + 1) * T);
+      sums.fill(0); for (const c of hist) c.fill(0);
+      for (let y = i * T; y < y1; y++) for (let k = (y * w + j * T) * 4, end = (y * w + x1) * 4; k < end; k += 4) sums[px[k] + px[k + 1] + px[k + 2]]++;
+      const cut = nth(sums, Math.floor(((y1 - i * T) * (x1 - j * T) - 1) * 0.7));
+      let n = 0;
+      for (let y = i * T; y < y1; y++) for (let k = (y * w + j * T) * 4, end = (y * w + x1) * 4; k < end; k += 4) {
+        if (px[k] + px[k + 1] + px[k + 2] < cut) continue;
+        hist[0][px[k]]++; hist[1][px[k + 1]]++; hist[2][px[k + 2]]++; n++;
       }
-      const sorted = Float64Array.from(sums).sort();
-      const cut = sorted[Math.floor((sorted.length - 1) * 0.7)];
-      const R = [], G = [], B = [];
-      for (let n = 0; n < sums.length; n++) if (sums[n] >= cut) { R.push(rs[n]); G.push(gs[n]); B.push(bs[n]); }
-      grid[0][i * gx + j] = median(R); grid[1][i * gx + j] = median(G); grid[2][i * gx + j] = median(B);
+      for (let c = 0; c < 3; c++) grid[c][i * gx + j] = n % 2 ? nth(hist[c], n >> 1) : (nth(hist[c], (n >> 1) - 1) + nth(hist[c], n >> 1)) / 2;
     }
   }
   // 5x5 median then a light 3x3 smoothing, per channel (a tile that is all
@@ -129,17 +162,15 @@ function paperGrid(px, w, h, T = 64) {
   return { grid, gx, gy, T };
 }
 
-// Bilinear lookup of the tile grid at a pixel (tile centres, as an image resize does).
-function gridAt(G, x, y, w, h, out) {
-  const { grid, gx, gy } = G;
-  let fx = (x + 0.5) * gx / w - 0.5, fy = (y + 0.5) * gy / h - 0.5;
-  fx = Math.max(0, Math.min(gx - 1, fx)); fy = Math.max(0, Math.min(gy - 1, fy));
-  const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(gx - 1, x0 + 1), y1 = Math.min(gy - 1, y0 + 1);
-  const ax = fx - x0, ay = fy - y0;
-  for (let c = 0; c < 3; c++) {
-    const g = grid[c];
-    out[c] = (g[y0 * gx + x0] * (1 - ax) + g[y0 * gx + x1] * ax) * (1 - ay) + (g[y1 * gx + x0] * (1 - ax) + g[y1 * gx + x1] * ax) * ay;
+// Where each pixel along one side falls between tile centres (as an image
+// resize does): the tile before it, the tile after it, and how far between.
+function tileSteps(n, tiles) {
+  const a = new Int32Array(n), b = new Int32Array(n), t = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const f = Math.max(0, Math.min(tiles - 1, (i + 0.5) * tiles / n - 0.5));
+    a[i] = Math.floor(f); b[i] = Math.min(tiles - 1, a[i] + 1); t[i] = f - a[i];
   }
+  return { a, b, t };
 }
 
 function blurPlane(src, w, h, sigma) {
@@ -147,21 +178,26 @@ function blurPlane(src, w, h, sigma) {
   let s = 0;
   for (let i = -r; i <= r; i++) { k[i + r] = Math.exp(-(i * i) / (2 * sigma * sigma)); s += k[i + r]; }
   for (let i = 0; i < k.length; i++) k[i] /= s;
-  const tmp = new Float32Array(w * h), out = new Float32Array(w * h);
+  const tmp = new Float32Array(w * h), out = new Float32Array(w * h), len = 2 * r + 1;
+  const back = (v, n) => (v < 0 ? -v - 1 : v >= n ? 2 * n - v - 1 : v); // mirrored at the edges
   for (let y = 0; y < h; y++) {
     const row = y * w;
     for (let x = 0; x < w; x++) {
       let a = 0;
-      for (let i = -r; i <= r; i++) { const xx = x + i < 0 ? -(x + i) - 1 : x + i >= w ? 2 * w - (x + i) - 1 : x + i; a += src[row + xx] * k[i + r]; }
+      if (x >= r && x < w - r) for (let i = 0, p = row + x - r; i < len; i++, p++) a += src[p] * k[i];
+      else for (let i = -r; i <= r; i++) a += src[row + back(x + i, w)] * k[i + r];
       tmp[row + x] = a;
     }
   }
+  // whole rows at a time: going down the picture column by column is slow
+  const sum = new Float64Array(w);
   for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      let a = 0;
-      for (let i = -r; i <= r; i++) { const yy = y + i < 0 ? -(y + i) - 1 : y + i >= h ? 2 * h - (y + i) - 1 : y + i; a += tmp[yy * w + x] * k[i + r]; }
-      out[y * w + x] = a;
+    sum.fill(0);
+    for (let i = -r; i <= r; i++) {
+      const from = back(y + i, h) * w, kk = k[i + r];
+      for (let x = 0; x < w; x++) sum[x] += tmp[from + x] * kk;
     }
+    out.set(sum, y * w);
   }
   return out;
 }
@@ -174,30 +210,38 @@ function colourPlanes(px, w, h) {
   const d = [new Float32Array(n), new Float32Array(n), new Float32Array(n)];
   const ink = new Uint8Array(n);
   const norm = new Uint8ClampedArray(n * 4);
-  const ref = [0, 0, 0];
+  const { grid: [g0, g1, g2], gx, gy } = G, X = tileSteps(w, gx), Y = tileSteps(h, gy);
+  const [d0, d1, d2] = d;
   for (let y = 0; y < h; y++) {
+    const top = Y.a[y] * gx, bot = Y.b[y] * gx, ay = Y.t[y];
     for (let x = 0; x < w; x++) {
-      const i = y * w + x, k = i * 4;
-      gridAt(G, x, y, w, h, ref);
+      const i = y * w + x, k = i * 4, xa = X.a[x], xb = X.b[x], ax = X.t[x];
+      const p0 = (g0[top + xa] * (1 - ax) + g0[top + xb] * ax) * (1 - ay) + (g0[bot + xa] * (1 - ax) + g0[bot + xb] * ax) * ay;
+      const p1 = (g1[top + xa] * (1 - ax) + g1[top + xb] * ax) * (1 - ay) + (g1[bot + xa] * (1 - ax) + g1[bot + xb] * ax) * ay;
+      const p2 = (g2[top + xa] * (1 - ax) + g2[top + xb] * ax) * (1 - ay) + (g2[bot + xa] * (1 - ax) + g2[bot + xb] * ax) * ay;
       const r = px[k] + 1, g = px[k + 1] + 1, b = px[k + 2] + 1, s = r + g + b;
-      const rr = ref[0] + 1, rg = ref[1] + 1, rb = ref[2] + 1, rs = rr + rg + rb;
-      d[0][i] = (r / s - rr / rs) * 100; d[1][i] = (g / s - rg / rs) * 100; d[2][i] = (b / s - rb / rs) * 100;
+      const rr = p0 + 1, rg = p1 + 1, rb = p2 + 1, rs = rr + rg + rb;
+      d0[i] = (r / s - rr / rs) * 100; d1[i] = (g / s - rg / rs) * 100; d2[i] = (b / s - rb / rs) * 100;
       ink[i] = s / 3 < (rs / 3) * 0.55 ? 1 : 0;
-      norm[k] = px[k] / Math.max(ref[0], 8) * 240; norm[k + 1] = px[k + 1] / Math.max(ref[1], 8) * 240;
-      norm[k + 2] = px[k + 2] / Math.max(ref[2], 8) * 240; norm[k + 3] = 255;
+      norm[k] = px[k] / Math.max(p0, 8) * 240; norm[k + 1] = px[k + 1] / Math.max(p1, 8) * 240;
+      norm[k + 2] = px[k + 2] / Math.max(p2, 8) * 240; norm[k + 3] = 255;
     }
   }
-  const b0 = blurPlane(d[0], w, h, 1.5), b1 = blurPlane(d[1], w, h, 1.5), b2 = blurPlane(d[2], w, h, 1.5);
-  const da = new Float32Array(n), db = new Float32Array(n), chroma = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    da[i] = b0[i] - b1[i];                    // + pink/red, - green
-    db[i] = (b0[i] + b1[i]) / 2 - b2[i];      // + yellow/orange, - blue
-    chroma[i] = Math.hypot(da[i], db[i]);
+    const r = d0[i], g = d1[i];
+    d0[i] = r - g;                    // + pink/red, - green
+    d1[i] = (r + g) / 2 - d2[i];      // + yellow/orange, - blue
+  }
+  const da = blurPlane(d0, w, h, 1.5), db = blurPlane(d1, w, h, 1.5), chroma = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    chroma[i] = Math.sqrt(da[i] * da[i] + db[i] * db[i]);
     // A faint blue is shade and daylight on a page lit by a warm lamp (and
     // the reverse): it counts as paper. A blue highlighter is much stronger
     // (shade on Noel's p. 65 reached about 8; a very pale blue pen about 12+).
-    const ang = (Math.atan2(db[i], da[i]) * 180) / Math.PI;
-    if (ang < -70 && ang > -160 && chroma[i] < 10) chroma[i] = 0;
+    if (db[i] < 0 && chroma[i] < 10) {
+      const ang = (Math.atan2(db[i], da[i]) * 180) / Math.PI;
+      if (ang < -70 && ang > -160) chroma[i] = 0;
+    }
   }
   return { norm, da, db, chroma, ink };
 }
@@ -337,7 +381,7 @@ async function readStrip(S, norm, w, h, st) {
     last = best;
     if (S.foreign[best]) { bv = -Infinity; best = 0; for (let c = 0; c < C; c++) { const v = a[t * C + c]; if (v > bv && !S.foreign[c]) { bv = v; best = c; } } }
     let conf = bv;
-    if (soft) { let s = 0; for (let c = 0; c < C; c++) s += Math.exp(a[t * C + c] - bv); conf = 1 / s; }
+    if (soft && best !== 0) { let s = 0; for (let c = 0; c < C; c++) s += Math.exp(a[t * C + c] - bv); conf = 1 / s; }
     if (best !== 0 && best !== prev && best < S.chars.length) res.push({ ch: S.chars[best], x: (t + 0.5) / T * Ws, conf });
     else if (best === prev && best !== 0 && res.length) res[res.length - 1].conf = Math.max(res[res.length - 1].conf, conf);
     prev = best;
@@ -553,17 +597,21 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress, debug, google } =
   } else px = ctx.getImageData(0, 0, w, h).data;
 
   const T0 = performance.now(), tm = {};
-  // asked first, so Google reads while the phone looks for lines and colour
-  let cloudError = null;
-  const asked = google ? readWithGoogle(ctx.canvas, w0, h0, w, h, google).catch((e) => { cloudError = e.why || String(e.message || e); return null; }) : null;
+  // asked first, so Google reads while the phone looks for lines and colour.
+  // That work keeps this thread busy, so it starts once the photo is on its way.
+  let cloudError = null, asked = null;
+  if (google) await new Promise((sent) => {
+    asked = readWithGoogle(ctx.canvas, w0, h0, w, h, google, () => setTimeout(sent)).catch((e) => { cloudError = e.why || String(e.message || e); sent(); return null; });
+  });
+  tm.ask = performance.now() - T0;
   const P = colourPlanes(px, w, h);
-  tm.colour = performance.now() - T0;
+  tm.colour = performance.now() - T0 - tm.ask;
   say("Reading", 0.1);
   const strips = await detectLines(S, P.norm, w, h);
-  tm.detect = performance.now() - T0 - tm.colour;
+  tm.detect = performance.now() - T0 - tm.ask - tm.colour;
   const words = asked && await asked;
   if (words) placeWords(words, strips);
-  if (google) tm.google = performance.now() - T0 - tm.colour - tm.detect;
+  if (google) tm.google = performance.now() - T0 - tm.ask - tm.colour - tm.detect;
   // Only lines with some highlighter are read, plus the top and bottom lines
   // (page number). The threshold is set from every line on the page.
   const pieces = strips.map((st) => stripPieces(P, w, h, st));
@@ -639,7 +687,7 @@ export async function readCanvasNew(ctx, w0, h0, { onProgress, debug, google } =
     if (!seq || !seq.length) continue;
     lines.push({ ...st, chars: letterCells(P, w, h, st, seq), text: seq.map((c) => c.ch).join(""), cand: headCand.has(todo[n]), edge: edge.has(todo[n]), idx: todo[n], pc: pieces[todo[n]] });
   }
-  tm.read = performance.now() - T0 - tm.colour - tm.detect;
+  tm.read = performance.now() - T0 - tm.ask - tm.colour - tm.detect;
   relabel(lines, t);
   // The page's own headings, for the outline. "3.2.3 Förarbeten" is a
   // level-3 heading by its numbering; otherwise by size.

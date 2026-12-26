@@ -34,7 +34,8 @@ export function explain(status, body = "") {
 
 // Reads the canvas; gives the words in the coordinates of a w × h copy of it:
 // [{ chars: [{ ch, x, conf }], x0, x1, y, h, space, hyphen, eol }]
-export async function readWithGoogle(canvas, w0, h0, w, h, token) {
+// onSent is called as soon as the photo is on its way.
+export async function readWithGoogle(canvas, w0, h0, w, h, token, onSent = () => {}) {
   const s = Math.min(1, LONG_SIDE / Math.max(w0, h0)), W = Math.round(w0 * s), H = Math.round(h0 * s);
   const cv = new OffscreenCanvas(W, H), cx = cv.getContext("2d");
   cx.imageSmoothingQuality = "high";
@@ -43,11 +44,13 @@ export async function readWithGoogle(canvas, w0, h0, w, h, token) {
   const content = await toBase64(await cv.convertToBlob({ type: "image/jpeg", quality: 0.9 }));
   let res;
   try {
-    res = await fetch(URL_EU, {
+    const asked = fetch(URL_EU, {
       method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ requests: [{ image: { content }, features: [{ type: "DOCUMENT_TEXT_DETECTION" }], imageContext: { languageHints: ["sv", "en"] } }] }),
       signal: AbortSignal.timeout(30000),
     });
+    onSent();
+    res = await asked;
   } catch (e) { throw Object.assign(new Error("google"), { why: e.name === "TimeoutError" ? "Google took too long" : explain(0) }); }
   if (!res.ok) throw Object.assign(new Error("google"), { why: explain(res.status, await res.text()) });
   const r = ((await res.json()).responses || [])[0] || {};
