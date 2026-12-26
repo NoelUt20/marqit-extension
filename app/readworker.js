@@ -1,9 +1,15 @@
 // The new reader, away from the screen: reading a page takes seconds, and
 // done on the page itself it froze the camera and every button meanwhile.
-import { readCanvasNew, readPhotoNew } from "./paddle.js";
+import { readCanvasNew, readPhotoNew, loadReader } from "./paddle.js";
 
 self.onmessage = async (e) => {
-  const { id, bitmap, blob, google } = e.data;
+  const { id, bitmap, blob, google, warm } = e.data;
+  // Get the reader ready before the first page. threads: it could not start on
+  // several cores, so app.js starts a new worker that uses one.
+  if (warm) {
+    try { await loadReader(); self.postMessage({ warm: true }); } catch (err) { self.postMessage({ warm: true, threads: !!(err && err.threads) }); }
+    return;
+  }
   const onProgress = (p) => self.postMessage({ id, progress: p });
   try {
     let r;

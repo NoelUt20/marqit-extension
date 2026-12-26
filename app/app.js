@@ -15,31 +15,55 @@ const paddle = () => import("./paddle.js");
 // The new reader runs in its own worker (readworker.js), so the camera and
 // buttons keep moving while a page is read. If workers can't load modules
 // (old browsers), it runs on the page as before.
-let rw = null, rwId = 0;
+let rw = null, rwId = 0, rwReady = null;
 const rwJobs = new Map();
+// The reader uses several processor cores where it can. If that fails to start
+// on this phone, or the app dies in the middle of a page three times in a row,
+// it uses one core from then on: slower, but it works.
+const ONE_CORE = "marqit-one-core", UNFINISHED = "marqit-unfinished";
+const oneCore = () => localStorage.getItem(ONE_CORE) === "1";
+if (+localStorage.getItem(UNFINISHED) >= 3) localStorage.setItem(ONE_CORE, "1");
+
 function readerWorker() {
   if (rw !== null) return rw;
   try {
-    rw = new Worker(new URL("./readworker.js", import.meta.url), { type: "module" });
-    rw.onmessage = (e) => {
-      const { id, progress, result, error } = e.data, job = rwJobs.get(id);
-      if (!job) return;
-      if (progress) return job.onProgress && job.onProgress(progress);
-      rwJobs.delete(id);
-      error ? job.reject(new Error(error)) : job.resolve(result);
-    };
-    rw.onerror = () => { for (const j of rwJobs.values()) j.reject(new Error("worker failed")); rwJobs.clear(); rw = false; };
+    const w = rw = new Worker(new URL(`./readworker.js${oneCore() ? "?threads=1" : ""}`, import.meta.url), { type: "module" });
+    rwReady = new Promise((ready) => {
+      w.onmessage = (e) => {
+        const { id, progress, result, error, warm, threads } = e.data;
+        if (warm) {
+          if (threads && !oneCore()) {
+            localStorage.setItem(ONE_CORE, "1");
+            w.terminate(); rw = null;
+            readerWorker();
+            return ready(rwReady);
+          }
+          return ready();
+        }
+        const job = rwJobs.get(id);
+        if (!job) return;
+        if (progress) return job.onProgress && job.onProgress(progress);
+        rwJobs.delete(id);
+        error ? job.reject(new Error(error)) : job.resolve(result);
+      };
+      w.onerror = () => { for (const j of rwJobs.values()) j.reject(new Error("worker failed")); rwJobs.clear(); rw = false; ready(); };
+    });
+    w.postMessage({ warm: true });
   } catch { rw = false; }
   return rw;
 }
 async function readInWorker(msg, transfer, onProgress, fallback) {
-  const w = readerWorker();
+  if (readerWorker()) { onProgress && onProgress({ stage: "Starting the reader" }); await rwReady; }
+  const w = rw;
   if (!w) return fallback();
   const id = ++rwId;
-  return new Promise((resolve, reject) => {
-    rwJobs.set(id, { resolve, reject, onProgress });
-    w.postMessage({ id, ...msg }, transfer);
-  });
+  if (!oneCore()) localStorage.setItem(UNFINISHED, String((+localStorage.getItem(UNFINISHED) || 0) + 1));
+  try {
+    return await new Promise((resolve, reject) => {
+      rwJobs.set(id, { resolve, reject, onProgress });
+      w.postMessage({ id, ...msg }, transfer);
+    });
+  } finally { localStorage.removeItem(UNFINISHED); }
 }
 import { formatCitation, hasSource } from "../extension/src/citation.js";
 import { blocks, buildDoc, buildParas } from "./notes.js";
@@ -431,6 +455,14 @@ function renderCloud() {
   $("cloudNote").textContent = `Test. Sends each page photo to Google in the EU, which doesn’t store it.${gdocs.cloudOn() ? ` ${cloudUsed()} of ${CLOUD_MAX} pages used this month.` : ""}`;
 }
 
+// The small picture that flies into the counter.
+function thumbOf(canvas) {
+  const k = Math.min(1, 900 / Math.max(canvas.width, canvas.height)), c = document.createElement("canvas");
+  c.width = Math.round(canvas.width * k); c.height = Math.round(canvas.height * k);
+  c.getContext("2d").drawImage(canvas, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.6);
+}
+
 async function captureFromCamera() {
   if (!camera) return;
   moved = 0;
@@ -441,7 +473,7 @@ async function captureFromCamera() {
   $("shutter").disabled = true;
   const shot = await camera.capture();
   $("shutter").disabled = false;
-  captured(shot.canvas.toDataURL("image/jpeg", 0.5));
+  captured(thumbOf(shot.canvas));
   setHint("Captured. Go to the next page");
   const pic = new Promise((res) => shot.canvas.toBlob(res, "image/jpeg", 0.92));
   enqueue(readWith(
@@ -1271,6 +1303,9 @@ $("sendDoc").hidden = !gdocOn();
 renderScanBar();
 setMode(mode);
 initCamera();
+// Get the reader ready while you find the page, so the first page is as quick
+// as the rest. After the camera, which matters more at launch.
+if (reader === "new" || gdocs.cloudOn()) setTimeout(readerWorker, 800);
 
 // For tests: read a picture by URL without the camera.
 window.marqitReadUrl = async (url) => {

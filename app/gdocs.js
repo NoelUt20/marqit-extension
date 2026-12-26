@@ -80,7 +80,9 @@ export function minutesLeft() { return token() ? (store().until - Date.now()) / 
 // fetched without asking.
 const ALLOWED = "marqit-gsi-vision";
 export function granted() { return (localStorage.getItem(GRANTED) === "1" || !!store().token) && (!cloudOn() || localStorage.getItem(ALLOWED) === "1" || !!visionToken()); }
-export function triedThisLaunch() { return !!sessionStorage.getItem(TRIED); }
+// Also remembered by the clock: should the browser forget this tab's own notes
+// on the way back from Google, the app must not go straight there again.
+export function triedThisLaunch() { return !!sessionStorage.getItem(TRIED) || Math.abs(Date.now() - (+localStorage.getItem(TRIED) || 0)) < 120000; }
 
 // Go to Google's sign-in page; it comes back to the app.
 // quiet: no questions if you allowed it before (Google's key lasts an hour;
@@ -98,6 +100,7 @@ export function signIn({ quiet = false, consent = false, choose = false } = {}) 
   if (choose) q.set("prompt", "select_account");
   sessionStorage.setItem(TRY, quiet ? "quiet" : "consent");
   sessionStorage.setItem(TRIED, "1");
+  localStorage.setItem(TRIED, String(Date.now()));
   location.assign(`https://accounts.google.com/o/oauth2/v2/auth?${q}`);
 }
 
