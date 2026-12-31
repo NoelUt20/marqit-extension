@@ -4,15 +4,16 @@ import { demoCapture, receiveCapture, startBridge, stopBridge, bridgeStatus } fr
 import { readPhoto } from "./src/photo.js";
 import { readPdf } from "./src/pdf.js";
 import { readStroke } from "./src/stroke.js";
+import * as ai from "./src/ai.js";
 
-// The panel has three views (Capture, Sources, Settings), an introduction the
-// first time, and a sheet for a source's details.
+// The panel has three views (Notes, Library, Settings), a few questions the
+// first time (Setup), and a sheet for a book's or case's details.
 
 const $ = (id) => document.getElementById(id);
 const el = {
-  penStatus: $("penStatus"), battery: $("battery"), batteryText: $("batteryText"), batteryFill: $("batteryFill"),
+  penStatus: $("penStatus"),
   citation: $("citation"), style: $("style"), page: $("page"), passages: $("passages"),
-  captureState: $("captureState"), liveDot: $("liveDot"), liveText: $("liveText"), liveSub: $("liveSub"),
+  captureState: $("captureState"), liveText: $("liveText"), liveSub: $("liveSub"),
   insert: $("insert"), undo: $("undo"), pause: $("pause"),
   sourceList: $("sourceList"), search: $("search"), hits: $("searchHits"),
   sheet: $("sheet"), sheetTitle: $("sheetTitle"), sourceForm: $("sourceForm"),
@@ -20,17 +21,15 @@ const el = {
 };
 
 let state = { sources: [], activeId: null, captures: [], settings: {} };
-let view = "capture";        // capture | sources | settings | welcome
-let usedDemo = false;
+let view = "notes";          // notes | library | settings | setup
 let seenTop = null;          // newest capture already handled, so old ones are not re-inserted
 let lastInsert = null;       // { captureId, sourceId, citedNow, ok }
 let queue = Promise.resolve();
 const status = new Map();    // capture id -> inserted | waiting | copied | failed | undone (this session)
-let insertMsg = "";          // the last thing that happened, shown under "Writing into …"
+let insertMsg = "";          // the last thing that happened, shown in the black bar
 let insertMsgAt = 0;
 let docLabel = null;         // name of the document passages go into, or null
 
-const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const isMac = /Mac/.test(navigator.platform);
 const key = (k) => (isMac ? `⌘${k}` : `Ctrl+${k}`);
 const make = (tag, cls, text) => {
@@ -39,7 +38,6 @@ const make = (tag, cls, text) => {
   if (text != null) n.textContent = text;
   return n;
 };
-const KIND = { case: "Case", book: "Book", other: "Other" };
 
 function ago(t) {
   const d = new Date(t), now = new Date();
@@ -54,11 +52,8 @@ function ago(t) {
 
 function showView(v) {
   view = v;
-  $("viewWelcome").hidden = v !== "welcome";
-  $("viewCapture").hidden = v !== "capture";
-  $("viewSources").hidden = v !== "sources";
-  $("viewSettings").hidden = v !== "settings";
-  document.querySelector(".views").hidden = v === "welcome";
+  for (const [id, name] of [["viewSetup", "setup"], ["viewNotes", "notes"], ["viewLibrary", "library"], ["viewSettings", "settings"]]) $(id).hidden = v !== name;
+  document.querySelector(".views").hidden = v === "setup";
   document.querySelectorAll("[data-view]").forEach((b) => {
     if (b.dataset.view === v) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
@@ -66,198 +61,157 @@ function showView(v) {
   render();
 }
 
-function applyTheme(theme) {
-  const light = theme === "light";
-  document.documentElement.dataset.theme = light ? "light" : "dark";
-  $("iconSun").toggleAttribute("hidden", light);
-  $("iconMoon").toggleAttribute("hidden", !light);
-  const label = light ? "Switch to dark mode" : "Switch to light mode";
-  $("theme").setAttribute("aria-label", label);
-  $("theme").title = label;
-}
+const aiKey = () => state.settings.aiKey || "";
+const rewriting = (settings = state.settings) => settings.words === "rewritten" && !!settings.aiKey;
 
-function renderStatus() {
+function renderPen() {
   const b = bridgeStatus();
-  let label = "No pen connected";
-  let battery = null;
-  if (state.settings.bridgeOn && b.reachable) {
-    label = b.pen && b.pen.connected === false ? "Bridge on, no pen" : "Pen connected";
-    if (b.pen && typeof b.pen.battery === "number") battery = b.pen.battery;
-  } else if (usedDemo) {
-    label = "Example pen";
-    battery = 82; // simulated
-  }
-  el.penStatus.textContent = label;
-  el.battery.hidden = battery === null;
-  if (battery !== null) {
-    el.batteryText.textContent = `${Math.round(battery)}%`;
-    el.batteryFill.setAttribute("width", String(Math.max(1, (11 * battery) / 100)));
-  }
-  if (!photoBusy && !photoState) {
-    el.captureState.textContent = label === "Pen connected" ? "Listening for the pen" : "Highlight with the pen, or add a page";
-  }
-  if (!state.settings.bridgeOn) el.bridgeState.textContent = "Off.";
-  else el.bridgeState.textContent = b.reachable ? "Listening. The bridge is running." : "Can’t reach the bridge at this address.";
+  const connected = !!state.settings.bridgeOn && b.reachable && !(b.pen && b.pen.connected === false);
+  el.penStatus.hidden = !connected;
+  if (connected) el.penStatus.textContent = `Pen connected${b.pen && typeof b.pen.battery === "number" ? `, ${Math.round(b.pen.battery)}% battery` : ""}`;
+  if (!state.settings.bridgeOn) el.bridgeState.textContent = "Off";
+  else el.bridgeState.textContent = b.reachable ? "Listening" : "Nothing answers at the address below";
 }
 
-// ---- Capture view ---------------------------------------------------------
+// ---- Notes ------------------------------------------------------------------
 
-function renderSteps(src, mine) {
-  const now = !src || !hasSource(src.fields) ? 1 : mine.length ? 3 : 2;
-  document.querySelectorAll(".steps li").forEach((li) => {
-    const n = Number(li.dataset.step);
-    li.classList.toggle("done", n < now);
-    li.classList.toggle("now", n === now);
-  });
-}
-
-function passageMeta(cap, isNewest) {
+function passageMeta(cap) {
   const meta = make("div", "meta");
+  const words = { inserted: "In your document", waiting: "Waiting for your document", copied: "Copied", failed: "Not put in", undone: "Taken out" };
   const st = status.get(cap.id);
-  const words = { inserted: "Inserted", waiting: "Waiting for your document", copied: "Copied", failed: "Not inserted", undone: "Undone" };
-  meta.append(make("span", null, st ? `${words[st]} ${clock(cap.at)}` : clock(cap.at)));
-  if (cap.page) meta.append(make("span", null, `p. ${cap.page}`));
-  if (cap.uncertain && cap.uncertain.length) {
-    const u = make("span", null, "Check the wording");
-    u.title = `Hard to read: ${cap.uncertain.join(", ")}`;
-    meta.append(u);
-  }
-  const again = make("button", "link", st === "inserted" ? "Insert again" : "Insert");
+  if (st) meta.append(make("span", null, words[st]));
+  if (cap.onlyBy === "ai") meta.append(make("span", "check", "Only the AI saw this. Check it against the book."));
+  if (cap.onlyBy === "device") meta.append(make("span", "check", "The AI missed this one. Check it against the book."));
+  if (cap.uncertain && cap.uncertain.length) meta.append(make("span", "check", `Check: ${cap.uncertain.join(", ")}`));
+  const again = make("button", "link", st === "inserted" ? "Put in again" : "Put in document");
   again.type = "button";
   again.addEventListener("click", () => enqueueInsert(cap));
   meta.append(again);
-  if (isNewest) meta.append(make("span", null, "Click the text to correct it"));
   return meta;
 }
 
 function renderPassages(src, mine) {
   const box = el.passages;
+  const known = hasSource(src && src.fields);
   if (!mine.length) {
     const empty = make("div", "empty");
-    empty.append(make("p", null, hasSource(src && src.fields)
-      ? "Highlight a line with the pen, or add a photo or PDF of a highlighted page."
-      : "Start by adding what you’re reading, so the citation is right."));
-    const b = make("button", "link", hasSource(src && src.fields) ? "Add an example passage" : "Add a source");
-    b.type = "button";
-    b.addEventListener("click", () => (hasSource(src && src.fields) ? runDemo() : openSheet("edit")));
-    empty.append(b);
+    empty.append(make("h2", null, "Nothing marked yet"));
+    empty.append(make("p", null, "Mark some lines in your book, then add a photo of the page. You can also drop a PDF here."));
+    if (!known) {
+      const b = make("button", "link", "Try an example");
+      b.type = "button";
+      b.addEventListener("click", runDemo);
+      empty.append(b);
+    }
     box.replaceChildren(empty);
     return;
   }
-  const newest = mine[0];
-  const sections = [...src.sections].reverse(); // current page first
   const out = [];
-  for (const sec of sections) {
+  for (const sec of [...src.sections].reverse()) { // current page first
     const items = mine.filter((c) => c.sectionId === sec.id);
     if (!items.length) continue;
-    const head = make("div", "page-head");
-    head.append(make("span", null, sec.page ? `Page ${sec.page}` : "No page number"));
-    head.append(make("span", null, `${items.length} passage${items.length === 1 ? "" : "s"}`));
-    const list = make("ol", "plist");
+    const list = make("ol");
     for (const cap of items) {
-      const li = make("li", "passage" + (cap === newest ? "" : " old") + (cap.isHeading && state.settings.autoFormat !== false ? " heading" : ""));
+      const li = make("li", "passage" + (cap.isHeading && state.settings.autoFormat !== false ? " heading" : ""));
       if (cap.colour) li.dataset.colour = cap.colour;
       const q = make("p", "q");
-      const mark = make("span", "mark");
+      const mark = make("span", "ink");
       if (cap.html) mark.innerHTML = cap.html; // built from escaped text, see photo.js styledHtml
       else mark.textContent = cap.text;
       q.append(mark);
-      if (cap === newest) {
-        q.contentEditable = "plaintext-only";
-        q.spellcheck = false;
-        q.setAttribute("aria-label", "Newest passage, click to correct");
-        q.addEventListener("blur", async () => {
-          const text = q.textContent.trim();
-          if (text && text !== cap.text) { await store.updateCapture(cap.id, { text, html: null }); await refresh(); }
-        });
+      q.contentEditable = "plaintext-only";
+      q.spellcheck = false;
+      q.title = "Click to correct";
+      q.setAttribute("aria-label", "Marked text, click to correct");
+      q.addEventListener("blur", async () => {
+        const text = q.textContent.trim();
+        // corrected: the old rewriting no longer belongs to it
+        if (text && text !== cap.text) await store.updateCapture(cap.id, { text, html: null, rewritten: null, uncertain: null, onlyBy: null });
+        await refresh();
+      });
+      li.append(q);
+      if (cap.rewritten) {
+        const plain = make("p", "plain");
+        plain.append(make("b", null, "Rewritten: "), cap.rewritten);
+        li.append(plain);
       }
-      li.append(q, passageMeta(cap, cap === newest));
+      li.append(passageMeta(cap));
       list.append(li);
     }
-    out.push(head, list);
+    out.push(make("h2", "page-head", sec.page ? `Page ${sec.page}` : "No page number"), list);
   }
   box.replaceChildren(...out);
 }
 
 function renderLive() {
   const auto = !!state.settings.autoInsert;
-  el.liveDot.classList.toggle("on", auto && !!docLabel);
-  if (!auto) el.liveText.textContent = "Paused. Passages wait here.";
-  else el.liveText.textContent = docLabel ? `Writing into ${docLabel}` : "Open a Google Doc to start writing";
+  if (!auto) el.liveText.textContent = "Paused";
+  else el.liveText.textContent = docLabel ? `Writing into ${docLabel}` : "Open a Google Doc to start";
   const fresh = insertMsg && Date.now() - insertMsgAt < 8000;
-  el.liveSub.textContent = fresh ? insertMsg
-    : auto ? (docLabel ? "Each highlight goes in as you make it" : "Passages wait until a document is open")
-    : "Click Insert to put the newest one in";
+  const s = state.settings;
+  el.liveSub.textContent = fresh ? insertMsg : `${s.layout === "bullets" ? "Bullet points" : "Running text"}, ${rewriting() ? "rewritten" : "as is"}.`;
+  $("toLook").hidden = !!fresh;
   el.pause.textContent = auto ? "Pause" : "Resume";
-  el.insert.hidden = auto || !state.captures.length;
   const cur = state.captures[0];
+  el.insert.hidden = auto || !cur;
   el.undo.hidden = !(lastInsert && lastInsert.ok && cur && lastInsert.captureId === cur.id);
 }
 
-function renderCapture() {
+function renderNotes() {
   const src = store.active(state);
   const mine = state.captures.filter((c) => src && c.sourceId === src.id);
-  renderSteps(src, mine);
   const cite = src && hasSource(src.fields) ? formatCitation(src.fields, state.settings.style) : null;
-  if (cite) { el.citation.innerHTML = cite.html; el.citation.classList.remove("placeholder"); }
-  else { el.citation.textContent = "Nothing yet"; el.citation.classList.add("placeholder"); }
-  $("changeSource").textContent = cite ? "Change" : "Add";
-  if (el.style.options.length !== STYLES.length) el.style.replaceChildren(...STYLES.map((s) => new Option(s, s)));
-  el.style.value = state.settings.style;
+  $("readingTitle").textContent = cite ? store.tabTitle(src) : "What are you reading?";
+  el.citation.innerHTML = cite ? cite.html : "";
+  el.citation.hidden = !cite || cite.text === store.tabTitle(src);
+  $("addFirst").hidden = !!cite;
+  $("editSource").hidden = $("pageField").hidden = !cite;
+  $("switchSource").hidden = !cite || state.sources.length < 2;
   const sec = src && src.sections[src.sections.length - 1];
   if (document.activeElement !== el.page) el.page.value = (sec && sec.page) || "";
-  $("newPage").hidden = !(sec && mine.some((c) => c.sectionId === sec.id));
   renderPassages(src, mine);
   renderLive();
 }
 
-// ---- Sources view ---------------------------------------------------------
+// ---- Library ----------------------------------------------------------------
 
 function sourceSummary(src) {
   const caps = state.captures.filter((c) => c.sourceId === src.id);
   const pages = [...new Set(caps.map((c) => parseInt(c.page, 10)).filter((n) => !Number.isNaN(n)))].sort((a, b) => a - b);
-  let s = `${caps.length} passage${caps.length === 1 ? "" : "s"}`;
+  let s = caps.length ? `${caps.length} marked` : "Nothing marked yet";
   if (pages.length) s += pages.length === 1 ? `, page ${pages[0]}` : `, pages ${pages[0]}–${pages[pages.length - 1]}`;
   const last = caps.reduce((m, c) => Math.max(m, c.at), 0);
-  if (last) s += ` · ${ago(last)}`;
+  if (last) s += `, ${ago(last)}`;
   return { s, last };
 }
 
-function renderSources() {
+function renderLibrary() {
   const q = el.search.value.trim().toLowerCase();
   const rows = state.sources
-    .map((src) => {
-      const cite = hasSource(src.fields) ? formatCitation(src.fields, state.settings.style).text : "New source, no details yet";
-      return { src, cite, ...sourceSummary(src) };
-    })
-    .filter((r) => !q || r.cite.toLowerCase().includes(q) || store.tabTitle(r.src).toLowerCase().includes(q))
+    .filter((src) => hasSource(src.fields) || state.captures.some((c) => c.sourceId === src.id))
+    .map((src) => ({ src, title: store.tabTitle(src), cite: hasSource(src.fields) ? formatCitation(src.fields, state.settings.style).text : "", ...sourceSummary(src) }))
+    .filter((r) => !q || r.cite.toLowerCase().includes(q) || r.title.toLowerCase().includes(q))
     .sort((a, b) => (b.src.id === state.activeId) - (a.src.id === state.activeId) || b.last - a.last);
 
-  el.sourceList.replaceChildren(...rows.map(({ src, cite, s }) => {
+  el.sourceList.replaceChildren(...rows.map(({ src, title, s }) => {
     const li = make("li");
     const b = make("button", "source-item");
     b.type = "button";
-    const k = make("span", "k");
-    k.append(make("span", null, KIND[src.fields && src.fields.kind] || "Source"));
-    if (src.id === state.activeId) k.append(make("span", "cur", "Current"));
-    b.append(k, make("span", "t", cite), make("span", "s", s));
-    b.addEventListener("click", async () => { await store.setActive(src.id); state = await store.load(); showView("capture"); });
+    if (src.id === state.activeId) b.append(make("span", "cur", "Reading now"));
+    b.append(make("span", "t", title), make("span", "s", s));
+    b.addEventListener("click", async () => { await store.setActive(src.id); state = await store.load(); showView("notes"); });
     li.append(b);
     return li;
   }));
-  if (!rows.length) {
-    const li = make("li");
-    li.append(make("p", "muted", q ? "No source matches." : "No sources yet."));
-    el.sourceList.replaceChildren(li);
-  }
 
-  // Passages that match the search
+  // Marked text that matches the search
   const hits = q.length >= 2 ? state.captures.filter((c) => c.text.toLowerCase().includes(q)).slice(0, 30) : [];
+  if (!rows.length && !hits.length) el.sourceList.replaceChildren(make("li", "muted", q ? "Nothing matches." : "Your books and cases show up here."));
   el.hits.hidden = !hits.length;
   if (hits.length) {
-    const nodes = [make("h2", null, `Passages (${hits.length})`)];
+    const nodes = [make("h2", null, "In your notes")];
     for (const c of hits) {
-      const src = state.sources.find((s) => s.id === c.sourceId);
+      const src = state.sources.find((x) => x.id === c.sourceId);
       const b = make("button", "hit");
       b.type = "button";
       const qn = make("span", "q");
@@ -267,7 +221,7 @@ function renderSources() {
       qn.append(make("mark", null, c.text.slice(i, i + q.length)));
       qn.append(c.text.slice(i + q.length, i + q.length + 80) + (i + q.length + 80 < c.text.length ? "…" : ""));
       b.append(qn, make("span", "s", `${store.tabTitle(src)}${c.page ? `, p. ${c.page}` : ""}`));
-      b.addEventListener("click", async () => { if (src) { await store.setActive(src.id); state = await store.load(); } showView("capture"); });
+      b.addEventListener("click", async () => { if (src) { await store.setActive(src.id); state = await store.load(); } showView("notes"); });
       nodes.push(b);
     }
     el.hits.replaceChildren(...nodes);
@@ -276,14 +230,26 @@ function renderSources() {
 
 // ---- Render ---------------------------------------------------------------
 
+const press = (attr, value) => document.querySelectorAll(`[data-${attr}]`).forEach((b) => b.setAttribute("aria-pressed", String(b.getAttribute(`data-${attr}`) === value)));
+
 function render() {
-  applyTheme(state.settings.theme);
-  renderStatus();
-  if (view === "capture") renderCapture();
-  if (view === "sources") renderSources();
-  document.querySelectorAll("[data-layout]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.layout === state.settings.layout)));
-  const autoFmt = state.settings.autoFormat !== false;
-  document.querySelectorAll("[data-format]").forEach((b) => b.setAttribute("aria-pressed", String((b.dataset.format === "auto") === autoFmt)));
+  const s = state.settings;
+  if (s.theme === "dark") document.documentElement.dataset.theme = "dark";
+  else delete document.documentElement.dataset.theme;
+  renderPen();
+  if (view === "notes") renderNotes();
+  if (view === "library") renderLibrary();
+  press("layout", s.layout);
+  press("words", s.words);
+  press("theme-choice", s.theme);
+  const note = s.words !== "rewritten" ? ""
+    : s.aiKey ? "Rewritten notes are marked “rewritten”, so you never quote them as the book’s own words."
+    : `Rewriting needs AI, which is not switched on yet. Until you add a key ${view === "setup" ? "in Settings" : "below"}, the text goes in as is.`;
+  document.querySelectorAll("[data-words-note]").forEach((p) => { p.textContent = note; p.hidden = !note; });
+  $("aiState").textContent = s.aiKey ? "On. AI reads your page photos, and marqit points out words where the ordinary reader disagrees." : "Off. Photos are read on this computer.";
+  $("autoFormat").checked = s.autoFormat !== false;
+  if (el.style.options.length !== STYLES.length) el.style.replaceChildren(...STYLES.map((x) => new Option(x, x)));
+  el.style.value = s.style;
 }
 
 function setInsertState(text) {
@@ -307,7 +273,8 @@ async function refresh() {
   try {
     state = await store.load();
     if (!state.sources.length) { await store.addSource(null); state = await store.load(); }
-    render();
+    // Someone correcting a passage keeps the cursor: the list waits.
+    if (!(document.activeElement && document.activeElement.isContentEditable)) render();
     updateDocLabel();
     // New passages: put them in the document, oldest first.
     const top = state.captures[0];
@@ -422,8 +389,26 @@ function enqueueInsert(capture) {
   return queue;
 }
 
-async function insertCapture(capture) {
-  const data = await store.load();
+// The passage in plainer words, made once and kept with it. Returns why not,
+// if it couldn't be done: the passage then goes in as is.
+async function ensureRewritten(capture, settings) {
+  if (!rewriting(settings) || capture.isHeading || capture.rewritten) return "";
+  setInsertState("Rewriting…");
+  try {
+    const [rewritten] = await ai.rewrite(settings.aiKey, [capture.text]);
+    capture.rewritten = rewritten;
+    await store.updateCapture(capture.id, { rewritten });
+    return "";
+  } catch (e) { return e.why || "the AI did not answer"; }
+}
+
+async function insertCapture(queued) {
+  let data = await store.load();
+  // as it is now: it may have been corrected while it waited
+  const capture = data.captures.find((c) => c.id === queued.id) || queued;
+  const notRewritten = await ensureRewritten(capture, data.settings);
+  data = await store.load();
+  const plain = rewriting(data.settings) && !capture.isHeading && capture.rewritten;
   const src = data.sources.find((s) => s.id === capture.sourceId);
   // The full citation goes in once, before the first passage from a source.
   const citeNow = !!(src && !src.cited && hasSource(src.fields));
@@ -434,7 +419,7 @@ async function insertCapture(capture) {
   const prevHeading = citeNow || !src ? null : await store.lastHeading(src.id);
   const headingBefore = auto && !capture.isHeading && capture.heading && capture.heading.text !== prevHeading ? capture.heading : null;
   const payload = buildInsert({
-    quote: capture.text, quoteHtml: capture.html, page: capture.page, citation, layout: data.settings.layout,
+    quote: plain || capture.text, quoteHtml: plain ? null : capture.html, rewritten: !!plain, page: capture.page, citation, layout: data.settings.layout,
     auto, isHeading: auto && capture.isHeading, headingBefore,
   });
   const headingNow = auto ? (capture.isHeading ? capture.text : headingBefore ? headingBefore.text : null) : null;
@@ -460,11 +445,12 @@ async function insertCapture(capture) {
   status.set(capture.id, ok ? "inserted" : waits ? "waiting" : copied ? "copied" : "failed");
   await refresh();
 
-  if (ok) setInsertState(doc.tab.active ? "Inserted" : `Inserted into ${docName(doc.tab)}`, true);
-  else if (waits && !doc) setInsertState(pending.length === 1 ? "Open a Google Doc and this passage goes in by itself." : `Open a Google Doc and the ${pending.length} passages go in by themselves.`);
-  else if (waits) setInsertState(`${pending.length === 1 ? "Goes" : `${pending.length} passages go`} into ${docName(doc.tab)} when you switch to it.`);
-  else if (copied) setInsertState(tab ? `Copied. Press ${key("V")} in the doc.` : `Copied. Open a Google Doc or Word document and press ${key("V")}.`);
-  else setInsertState("Couldn’t insert or copy.");
+  if (ok && notRewritten) setInsertState(`Put in as is, because ${notRewritten}.`);
+  else if (ok) setInsertState(doc.tab.active ? "Put in." : `Put into ${docName(doc.tab)}.`);
+  else if (waits && !doc) setInsertState(pending.length === 1 ? "Goes in when you open a Google Doc." : `${pending.length} passages go in when you open a Google Doc.`);
+  else if (waits) setInsertState(`${pending.length === 1 ? "Goes" : `${pending.length} passages go`} in when you switch to ${docName(doc.tab)}.`);
+  else if (copied) setInsertState(tab ? `Copied. Press ${key("V")} in the document.` : `Copied. Open a document and press ${key("V")}.`);
+  else setInsertState("Couldn’t put it in or copy it.");
 }
 
 // Docs reads keyCode, which a content script can't set on an event, so the
@@ -498,8 +484,8 @@ async function undo() {
   if (lastInsert && lastInsert.citedNow) await store.markCited(lastInsert.sourceId, false);
   lastInsert = null;
   if (ok && lastUndoId) status.set(lastUndoId, "undone");
-  setInsertState(ok ? "Undone" : `Press ${key("Z")} in the doc to undo.`);
-  renderCapture();
+  setInsertState(ok ? "Taken out." : `Press ${key("Z")} in the document to undo.`);
+  await refresh();
 }
 
 // ---- Source sheet ---------------------------------------------------------
@@ -523,9 +509,9 @@ function openSheet(mode) {
   for (const input of f.querySelectorAll('input:not([type="radio"])')) input.value = fields[input.name] ?? "";
   f.querySelectorAll('input[name="kind"]').forEach((r) => { r.checked = r.value === fields.kind; });
   showKind(fields.kind);
-  el.sheetTitle.textContent = mode === "new" ? "New source" : hasSource(fields) ? "Source" : "What are you reading?";
+  el.sheetTitle.textContent = mode !== "new" && hasSource(fields) ? "Edit" : "What are you reading?";
   removeArmed = false;
-  $("removeSource").textContent = "Remove this source";
+  $("removeSource").textContent = "Remove";
   $("removeSource").hidden = mode === "new" || state.sources.length < 2;
   el.sheet.hidden = false;
   f.querySelector("[data-kind]:not([hidden]) input")?.focus();
@@ -548,12 +534,12 @@ el.sourceForm.addEventListener("submit", async (e) => {
   else if (src) await store.setFields(src.id, hasSource(fields) ? fields : null);
   closeSheet();
   state = await store.load();
-  showView("capture");
+  showView("notes");
   refresh();
 });
 $("cancel").addEventListener("click", closeSheet);
 $("removeSource").addEventListener("click", async () => {
-  if (!removeArmed) { removeArmed = true; $("removeSource").textContent = "Click again to remove it and its passages"; return; }
+  if (!removeArmed) { removeArmed = true; $("removeSource").textContent = "Remove it and its notes?"; return; }
   await store.closeSource(state.activeId);
   closeSheet();
   await refresh();
@@ -562,46 +548,39 @@ $("removeSource").addEventListener("click", async () => {
 // ---- Wiring ---------------------------------------------------------------
 
 document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
-$("changeSource").addEventListener("click", () => openSheet("edit"));
+$("editSource").addEventListener("click", () => openSheet("edit"));
+$("addFirst").addEventListener("click", () => openSheet("edit"));
+$("switchSource").addEventListener("click", () => showView("library"));
 $("newSource").addEventListener("click", () => openSheet("new"));
+$("toLook").addEventListener("click", () => showView("settings"));
 $("pickFile").addEventListener("click", () => $("photoInput").click());
-el.search.addEventListener("input", renderSources);
+el.search.addEventListener("input", renderLibrary);
 
 el.style.addEventListener("change", async () => { await store.saveSettings({ style: el.style.value }); await refresh(); });
-el.page.addEventListener("input", async () => {
+// A new page number starts a new page when something is already noted on this one.
+el.page.addEventListener("change", async () => {
   const src = store.active(state);
   if (!src) return;
-  const sec = src.sections[src.sections.length - 1];
-  await store.setSectionPage(src.id, sec.id, el.page.value.trim());
-});
-$("newPage").addEventListener("click", async () => {
-  const src = store.active(state);
-  if (!src) return;
-  await store.addSection(src.id);
-  await refresh();
-  el.page.focus();
-});
-
-$("theme").addEventListener("click", async () => {
-  await store.saveSettings({ theme: state.settings.theme === "light" ? "dark" : "light" });
+  const page = el.page.value.trim();
+  let sec = src.sections[src.sections.length - 1];
+  if (page === sec.page) return;
+  if (sec.page && state.captures.some((c) => c.sectionId === sec.id)) {
+    await store.addSection(src.id);
+    sec = store.active(await store.load()).sections.at(-1);
+  }
+  await store.setSectionPage(src.id, sec.id, page);
   await refresh();
 });
-document.querySelectorAll("[data-layout]").forEach((b) =>
-  b.addEventListener("click", async () => {
-    await store.saveSettings({ layout: b.dataset.layout });
-    await refresh();
-    setInsertState(b.dataset.layout === "bullets" ? "Next passages go in as bullet points" : "Next passages go in as running text");
-  })
-);
+el.page.addEventListener("keydown", (e) => { if (e.key === "Enter") el.page.blur(); });
 
-document.querySelectorAll("[data-format]").forEach((b) =>
-  b.addEventListener("click", async () => {
-    const on = b.dataset.format === "auto";
-    await store.saveSettings({ autoFormat: on });
+for (const [attr, name] of [["layout", "layout"], ["words", "words"], ["theme-choice", "theme"]]) {
+  document.querySelectorAll(`[data-${attr}]`).forEach((b) => b.addEventListener("click", async () => {
+    await store.saveSettings({ [name]: b.getAttribute(`data-${attr}`) });
     await refresh();
-    setInsertState(on ? "Headings and lists from the page are kept" : "Passages go in exactly as highlighted");
-  })
-);
+  }));
+}
+$("autoFormat").addEventListener("change", async (e) => { await store.saveSettings({ autoFormat: e.target.checked }); await refresh(); });
+$("aiKey").addEventListener("change", async (e) => { await store.saveSettings({ aiKey: e.target.value.trim() }); await refresh(); });
 
 el.insert.addEventListener("click", () => state.captures[0] && enqueueInsert(state.captures[0]));
 el.undo.addEventListener("click", undo);
@@ -614,9 +593,8 @@ el.pause.addEventListener("click", async () => {
 });
 
 async function runDemo() {
-  usedDemo = true;
   await demoCapture();
-  showView("capture");
+  showView("notes");
   await refresh();
 }
 $("demo").addEventListener("click", runDemo);
@@ -626,14 +604,14 @@ $("manualAdd").addEventListener("click", async () => {
   if (!text) return;
   $("manualText").value = "";
   await receiveCapture(text);
-  showView("capture");
+  showView("notes");
   await refresh();
 });
 
 $("clear").addEventListener("click", async () => {
-  if ($("clear").dataset.armed !== "1") { $("clear").dataset.armed = "1"; $("clear").textContent = "Click again to delete everything"; return; }
+  if ($("clear").dataset.armed !== "1") { $("clear").dataset.armed = "1"; $("clear").textContent = "Delete all books and notes?"; return; }
   $("clear").dataset.armed = "";
-  $("clear").textContent = "Clear all sources and passages";
+  $("clear").textContent = "Delete everything";
   await store.clearAll();
   lastInsert = null;
   status.clear();
@@ -656,21 +634,27 @@ el.bridgeUrl.addEventListener("change", async () => {
 function applyBridge(settings) {
   state.settings = settings;
   if (settings.bridgeOn) startBridge(() => refresh());
-  else { stopBridge(); renderStatus(); }
+  else { stopBridge(); renderPen(); }
 }
 
-// Introduction
-$("welcomeStart").addEventListener("click", async () => {
-  await store.saveSettings({ onboarded: true });
+// ---- First start ------------------------------------------------------------
+
+let step = 0;
+function showStep(n) {
+  step = n;
+  document.querySelectorAll("[data-step]").forEach((d) => { d.hidden = Number(d.dataset.step) !== n; });
+  $("viewSetup").scrollTop = 0;
+}
+document.querySelectorAll("[data-next]").forEach((b) => b.addEventListener("click", () => showStep(step + 1)));
+document.querySelectorAll("[data-back]").forEach((b) => b.addEventListener("click", () => showStep(step - 1)));
+async function endSetup() {
+  await store.saveSettings({ setup: 1 });
   state = await store.load();
-  showView("capture");
-  openSheet("edit");
-});
-$("welcomeDemo").addEventListener("click", async () => {
-  await store.saveSettings({ onboarded: true });
-  await runDemo();
-});
-$("showWelcome").addEventListener("click", () => showView("welcome"));
+  showView("notes");
+}
+$("setupSource").addEventListener("click", async () => { await endSetup(); if (!hasSource((store.active(state) || {}).fields)) openSheet("edit"); });
+$("setupDemo").addEventListener("click", async () => { await endSetup(); await runDemo(); });
+$("showSetup").addEventListener("click", () => { showStep(0); showView("setup"); });
 
 // Changes from elsewhere (the bridge, another window) show up here too.
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -687,11 +671,20 @@ function setPhotoState(text, busy = photoBusy) {
   photoBusy = busy;
   el.captureState.textContent = text || "";
   el.captureState.classList.toggle("busy", busy);
-  if (!text) renderStatus();
   if (!busy && text) setTimeout(() => { if (!photoBusy && photoState === text) setPhotoState(""); }, 10000);
 }
 const isPdf = (f) => f && (f.type === "application/pdf" || /\.pdf$/i.test(f.name || ""));
 const isImage = (f) => f && (f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name || ""));
+
+// A photo read by AI and by the ordinary reader at the same time, and compared.
+// Without a key, or if the AI fails, it is the ordinary reader's text.
+async function readBoth(file, opts) {
+  if (!aiKey()) return readPhoto(file, opts);
+  const [seen, device] = await Promise.allSettled([ai.readPage(aiKey(), file), readPhoto(file, opts)]);
+  if (seen.status === "fulfilled") return ai.compare(seen.value, device.status === "fulfilled" ? device.value : { page: "", passages: [] });
+  if (device.status === "rejected") throw device.reason;
+  return { ...device.value, aiMissing: seen.reason.why || "the AI could not open the photo" };
+}
 
 // A photo of a page, or a PDF with highlights in it.
 async function handlePhoto(file) {
@@ -710,9 +703,11 @@ async function handlePhoto(file) {
     };
     let pages;
     let truncated = false;
+    let aiMissing = "";
     if (pdf) ({ pages, truncated } = await readPdf(file, { ...opts, visual: !state.settings.pdfText }));
     else {
-      const r = await readPhoto(file, opts);
+      const r = await readBoth(file, opts);
+      aiMissing = r.aiMissing || "";
       pages = r.passages.length ? [{ page: r.page, passages: r.passages }] : [];
     }
     if (!pages.length) {
@@ -730,7 +725,7 @@ async function handlePhoto(file) {
         if (used && sec.page && sec.page !== pg.page) await store.addSection(src.id);
       }
       for (const p of pg.passages) {
-        await receiveCapture(p.text, { page: pg.page || undefined, colour: p.colour, uncertain: p.uncertain, html: p.html, isHeading: p.isHeading, heading: p.heading });
+        await receiveCapture(p.text, { page: pg.page || undefined, colour: p.colour, uncertain: p.uncertain, onlyBy: p.onlyBy, html: p.html, isHeading: p.isHeading, heading: p.heading });
         total += 1;
       }
     }
@@ -738,9 +733,10 @@ async function handlePhoto(file) {
       ? `${pages.length} pages`
       : pages[0].page ? `page ${pages[0].page}` : pdf ? "the PDF" : "the photo";
     let msg = `${total} passage${total === 1 ? "" : "s"} from ${where}.`;
+    if (aiMissing) msg += ` Read without AI, because ${aiMissing}.`;
     if (truncated) msg += " Only the first 400 pages were read.";
     setPhotoState(msg, false);
-    showView("capture");
+    showView("notes");
     await refresh();
   } catch (e) {
     console.error(e);
@@ -768,7 +764,7 @@ async function handleBurst(files) {
     for (const st of strokes) await receiveCapture(st.text, { colour: st.colour });
     const n = strokes.length;
     setPhotoState(`${n} passage${n === 1 ? "" : "s"} from ${sorted.length} pictures.`, false);
-    showView("capture");
+    showView("notes");
     await refresh();
   } catch (e) {
     console.error(e);
@@ -833,8 +829,8 @@ window.marqit = {
   $("pdfText").checked = !!state.settings.pdfText;
   el.bridgeOn.checked = !!state.settings.bridgeOn;
   el.bridgeUrl.value = state.settings.bridgeUrl;
-  const fresh = !state.settings.onboarded && !state.captures.length && !state.sources.some((s) => hasSource(s.fields));
-  showView(fresh ? "welcome" : "capture");
+  $("aiKey").value = aiKey();
+  showView(state.settings.setup ? "notes" : "setup");
   await refresh();
   applyBridge(state.settings);
 })();

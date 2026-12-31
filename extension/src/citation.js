@@ -110,9 +110,11 @@ export function hasSource(source) {
 // A page number, if there is one, follows the passage: (p. 157).
 // quoteHtml, if given, is the passage with <b>, <i> and light text already
 // marked up (and escaped).
-export function buildInsert({ quote, quoteHtml, page, citation, layout, auto, isHeading, headingBefore }) {
+export function buildInsert({ quote, quoteHtml, page, citation, layout, auto, isHeading, headingBefore, rewritten }) {
   const q = String(quote || "").trim();
-  const ref = page ? ` (p. ${String(page).trim()})` : "";
+  // Rewritten text says so, so that nobody quotes it as the book's own words.
+  const bits = [rewritten ? "rewritten" : "", page ? `p. ${String(page).trim()}` : ""].filter(Boolean);
+  const ref = bits.length ? ` (${bits.join(", ")})` : "";
   const cite = citation && citation.text ? citation : null;
   let text = "";
   let html = "";

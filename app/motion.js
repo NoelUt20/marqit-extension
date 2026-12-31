@@ -12,32 +12,9 @@ function anim(el, frames, opts) {
   return el.animate(frames, { fill: "none", ...opts }).finished.catch(() => {});
 }
 
-// A full screen (Book, Notes) slides in from the right, and back out.
+// A view comes up from just below, and is simply gone when you leave it.
 export function enterView(el) {
-  el.hidden = false;
-  return anim(el, [{ transform: "translateX(100%)" }, { transform: "none" }], { duration: 380, easing: SPRING });
-}
-export async function leaveView(el) {
-  await anim(el, [{ transform: "none" }, { transform: "translateX(100%)" }], { duration: 260, easing: "cubic-bezier(.5,0,.75,0)" });
-  el.hidden = true;
-}
-
-// The ⋯ menu pops out of its button and folds back into it.
-export function openMenu(menu) {
-  menu.hidden = false;
-  const card = menu.firstElementChild;
-  anim(menu, [{ opacity: 0 }, { opacity: 1 }], { duration: 160 });
-  anim(card, [{ transform: "scale(.6)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 340, easing: SPRING });
-  [...card.children].forEach((row, i) =>
-    anim(row, [{ transform: "translateY(-6px)", opacity: 0 }, { transform: "none", opacity: 1 }],
-      { duration: 260, delay: 30 + i * 28, easing: OUT, fill: "backwards" }));
-}
-export async function closeMenu(menu) {
-  if (menu.hidden) return;
-  const card = menu.firstElementChild;
-  anim(menu, [{ opacity: 1 }, { opacity: 0 }], { duration: 160 });
-  await anim(card, [{ transform: "none", opacity: 1 }, { transform: "scale(.7)", opacity: 0 }], { duration: 160, easing: "ease-in" });
-  menu.hidden = true;
+  return anim(el, [{ transform: "translateY(18px)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 260, easing: OUT });
 }
 
 // A bottom card (the word fix) rises with a spring and drops away.
@@ -82,35 +59,6 @@ export function stagger(items) {
   [...items].slice(0, 14).forEach((el, i) =>
     anim(el, [{ transform: "translateY(14px)", opacity: 0 }, { transform: "none", opacity: 1 }],
       { duration: 360, delay: i * 35, easing: OUT, fill: "backwards" }));
-}
-
-// The notes drawer follows a finger dragging its top bar down, and closes
-// if it is let go far enough (or fast enough) down.
-export function dragToClose(sheet, handle, onClose) {
-  let y0 = 0, t0 = 0, dy = 0, on = false;
-  handle.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("button")) return;
-    on = true; y0 = e.clientY; t0 = performance.now(); dy = 0;
-    sheet.style.transition = "none";
-    handle.setPointerCapture(e.pointerId);
-  });
-  handle.addEventListener("pointermove", (e) => {
-    if (!on) return;
-    dy = e.clientY - y0;
-    // pulling up resists, pulling down follows the finger
-    const y = dy < 0 ? dy / 4 : dy;
-    sheet.style.transform = `translateY(${y}px)`;
-  });
-  const end = () => {
-    if (!on) return;
-    on = false;
-    const v = dy / Math.max(1, performance.now() - t0);
-    sheet.style.transition = "";
-    sheet.style.transform = "";
-    if (dy > 120 || v > 0.6) onClose();
-  };
-  handle.addEventListener("pointerup", end);
-  handle.addEventListener("pointercancel", end);
 }
 
 // Swipe a passage to the left to remove it. It follows the finger, and if it

@@ -73,6 +73,7 @@ import { startCamera } from "./camera.js";
 import { startOverlay } from "./overlay.js";
 import * as motion from "./motion.js";
 import { barInFrame, readLine, appendLine } from "./line.js";
+import * as ai from "../extension/src/ai.js";
 
 const $ = (id) => document.getElementById(id);
 const KEY = "marqit-app";
@@ -98,34 +99,73 @@ const citeOf = (b) => (b && hasSource(bookSource(b)) ? formatCitation(bookSource
 
 // ---------- views ----------
 
-const views = ["scan", "result", "notes", "book", "doc"];
+// Four places, always one tap away in the bar at the bottom: Scan, Notes
+// ("result" is what was just scanned, "notes" is everything), Library, Settings.
+const views = ["scan", "result", "notes", "book", "settings", "doc"];
+const TAB = { notes: "result", doc: "settings" };
 let current = "scan";
 function show(name) {
-  // The notes are a drawer over the camera: the camera stays where it is.
-  if (name === "result") {
-    const opening = current !== "result";
-    current = "result";
-    $("result").classList.add("open");
-    renderSession();
-    if (opening) motion.stagger($("pages").children);
-    return;
-  }
-  $("result").classList.remove("open");
   const prev = current;
   current = name;
-  // Book and Notes slide over the camera, and slide away again.
-  for (const v of views) {
-    if (v === "result" || v === "scan") continue;
-    if (v === name && $(v).hidden) motion.enterView($(v));
-    else if (v !== name && !$(v).hidden) { if (v === prev) motion.leaveView($(v)); else $(v).hidden = true; }
-  }
-  $("scan").hidden = false;
+  // The camera stays where it is, under the other views.
+  for (const v of views) if (v !== "scan") $(v).hidden = v !== name;
+  if (name !== "scan" && name !== prev) motion.enterView($(name));
+  document.querySelectorAll("#tabs [data-go]").forEach((b) => {
+    if (b.dataset.go === (TAB[name] || name)) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
   if (camera) camera.pause(name !== "scan");
-  if (name === "notes") { renderNotes(); motion.stagger($("notesList").children); }
+  if (name === "result") { renderSession(); if (prev !== name) motion.stagger($("pages").children); }
+  if (name === "notes") renderNotes();
   if (name === "book") renderBook();
+  if (name === "settings") renderSettings();
   if (name === "doc") renderGdoc();
   if (name === "scan") renderScanBar();
 }
+
+// ---------- settings, and the words of the notes ----------
+
+const press = (attr, value) => document.querySelectorAll(`[data-${attr}]`).forEach((b) => b.setAttribute("aria-pressed", String(b.getAttribute(`data-${attr}`) === value)));
+const rewriting = () => db.words === "rewritten" && !!db.aiKey;
+
+function renderChoices() {
+  press("layout", db.layout);
+  press("words", db.words || "asis");
+  const note = db.words !== "rewritten" ? ""
+    : db.aiKey ? "Rewritten notes are marked “rewritten”, so you never quote them as the book’s own words."
+    : `Rewriting needs AI, which is not switched on yet. Until you add a key ${$("setup").hidden ? "below" : "in Settings"}, the text stays as is.`;
+  document.querySelectorAll("[data-words-note]").forEach((p) => { p.textContent = note; p.hidden = !note; });
+}
+
+function renderSettings() {
+  renderChoices();
+  renderCloud();
+  const g = db.gdoc || {};
+  $("docName").textContent = g.id ? (g.title || "Connected") : "Not connected";
+  $("aiKey").value = db.aiKey || "";
+  $("aiState").textContent = db.aiKey ? "On. AI reads your page photos, and marqit points out words where the ordinary reader disagrees." : "Off. Photos are read on this phone.";
+  if (camera && camera.info) {
+    const i = camera.info();
+    $("camInfo").textContent = `Camera: ${i.width}×${i.height}, flash ${i.torch ? "yes" : "no"}, zoom ${i.zoom}${i.label ? `, ${i.label}` : ""}.${gdocs.why() ? ` Google sign-in: ${gdocs.why()}.` : ""}`;
+  }
+}
+
+// Passages in plainer words, kept next to the book's own. Returns why not, if
+// it couldn't be done: the notes then stay as is.
+async function rewriteCaps(caps) {
+  const list = caps.filter((c) => c && c.text && !c.isHeading && !c.rewritten);
+  if (!rewriting() || !list.length) return "";
+  try {
+    const was = list.map((c) => c.text);
+    const out = await ai.rewrite(db.aiKey, was);
+    // corrected in the meantime: that rewriting no longer belongs to it
+    list.forEach((c, i) => { if (c.text === was[i]) c.rewritten = out[i]; });
+    save();
+    return "";
+  } catch (e) { return e.why || "the AI did not answer"; }
+}
+// The notes as they go out: rewritten when that is chosen, and saying so.
+const asChosen = (caps) => (rewriting() ? caps.map((c) => (c.rewritten && !c.isHeading ? { ...c, text: `${c.rewritten} (rewritten)`, html: null } : c)) : caps);
 
 // ---------- scan ----------
 //
@@ -146,13 +186,6 @@ let overlayView = null;
 let lastThumb = "";
 
 function renderScanBar() {
-  const g = db.gdoc || {};
-  $("docName").textContent = g.id ? (g.title || "Connected") : "Not connected";
-  const b = activeBook();
-  $("bookName").textContent = b ? (b.title || b.authors || "Book") : "Add book";
-  $("infoBook").textContent = b ? (b.title || b.authors || "") : "";
-  const n = db.captures.length;
-  $("noteCount").textContent = n ? String(n) : "";
   renderQueue();
 }
 
@@ -237,12 +270,12 @@ function onLiveState(s) {
   }
   if (moved > 60 || !s.highlights) armed = true;
   const lines = s.bands ? s.bands.length : 0;
-  const found = `${lines} highlighted line${lines === 1 ? "" : "s"}`;
-  if (s.dark) setHint("Too dark. Tap the flash, or more light");
-  else if (!s.highlights) setHint(armed ? "Point at a highlighted page" : "Captured. Go to the next page");
-  else if (!armed) setHint("Captured. Go to the next page");
-  else if (!s.steady) setHint(`${found} · hold still`);
-  else setHint(auto ? `${found} · capturing` : `${found} · tap to capture`, true);
+  const found = `${lines} marked line${lines === 1 ? "" : "s"}`;
+  if (s.dark) setHint("Too dark. Turn on a lamp");
+  else if (!s.highlights) setHint(armed ? "Point at a marked page" : "Got it. Next page");
+  else if (!armed) setHint("Got it. Next page");
+  else if (!s.steady) setHint(`${found}. Hold still`);
+  else setHint(auto ? `${found}. Scanning` : `${found}. Tap the button`, true);
   if (!auto || !ready || !armed) { readySince = 0; setProgress(0); return; }
   if (!readySince) { readySince = Date.now(); spin(); return; }
   if (Date.now() - readySince > 600) {
@@ -267,7 +300,7 @@ async function initCamera() {
   try {
     const { width, height } = await camera.open();
     $("shutter").disabled = false;
-    setHint("Point at a highlighted page");
+    setHint("Point at a marked page");
     if (Math.max(width, height) < 1800) setHint("Tip: for small print, Photos → Take Photo gives a sharper picture.");
   } catch (e) {
     camera = null;
@@ -339,15 +372,23 @@ async function pump() {
   if (current === "result") renderSession();
   try {
     let t0 = 0;
-    const r = await serial(() => { t0 = performance.now(); return job.run(({ stage, progress: p }) => {
+    // AI reads the photo at the same time as the phone does
+    const seeing = db.aiKey && pictures.has(job.entry.id)
+      ? Promise.resolve(pictures.get(job.entry.id)).then((b) => ai.readPage(db.aiKey, b)).then((v) => ({ v }), (e) => ({ why: e.why || "the AI could not open the photo" })) : null;
+    const own = serial(() => { t0 = performance.now(); return job.run(({ stage, progress: p }) => {
       job.entry.stage = stage;
       job.entry.progress = p != null ? Math.round(p * 100) : job.entry.progress;
     }); });
+    const seen = seeing && await seeing;
+    let r = await (seen && seen.v ? own.catch(() => ({ page: "", passages: [] })) : own);
+    if (seen && seen.v) r = ai.compare(seen.v, r);
+    job.entry.aiMissing = seen && seen.why;
     job.entry.ms = Math.round(performance.now() - t0);
     job.entry.engine = r.engine || "classic";
     job.entry.fellBack = !!r.fellBack;
     job.entry.cloudError = r.cloudError || null;
     keepPage(job.entry, r);
+    job.entry.notRewritten = await rewriteCaps(job.entry.ids.map(capById));
     job.entry.state = "done";
     if (photosOn() && pictures.has(job.entry.id)) {
       const caps = job.entry.ids.map(capById).filter((c) => c && !c.isHeading);
@@ -394,6 +435,10 @@ function keepPage(entry, r) {
   }
   // The page's own headings go into the outline too, highlighted or not
   // ("3.2.2 Riksdagen" with nothing under it yet), in their place on the page.
+  // The page number on its own is not a heading.
+  const number = (h) => !!h && !!r.page && h.text.trim() === String(r.page);
+  if (r.heads) r.heads = r.heads.filter((h) => !number(h));
+  for (const p of r.passages) if (number(p.heading)) p.heading = null;
   let items = r.passages;
   if (r.heads && r.heads.length && r.passages.every((p) => p.y != null)) {
     items = [...r.heads.map((h) => ({ text: h.text, isHeading: h.level, y: h.y, colour: "yellow" })), ...r.passages].sort((a, b) => a.y - b.y);
@@ -402,7 +447,7 @@ function keepPage(entry, r) {
     const c = {
       id: uid(), bookId: entry.book, page: entry.page, at, order,
       text: p.text, html: p.html || null, colour: p.colour || "yellow",
-      uncertain: p.uncertain || [], isHeading: p.isHeading || 0, heading: p.heading || null,
+      uncertain: p.uncertain || [], other: p.other || null, onlyBy: p.onlyBy || null, isHeading: p.isHeading || 0, heading: p.heading || null,
       chapter: r.chapter || null,
     };
     db.captures.push(c);
@@ -474,7 +519,7 @@ async function captureFromCamera() {
   const shot = await camera.capture();
   $("shutter").disabled = false;
   captured(thumbOf(shot.canvas));
-  setHint("Captured. Go to the next page");
+  setHint("Got it. Next page");
   const pic = new Promise((res) => shot.canvas.toBlob(res, "image/jpeg", 0.92));
   enqueue(readWith(
     async (onProgress) => {
@@ -578,7 +623,7 @@ function setMode(m) {
   $("picBtn").hidden = line;
   $("photosBtn").hidden = line;
   armed = true; readySince = 0;
-  setHint(line ? "Line up the bar with a line of text" : "Point at a highlighted page");
+  setHint(line ? "Line up the bar with a line of text" : "Point at a marked page");
 }
 
 function onLineState(s) {
@@ -644,6 +689,8 @@ function commitRow() {
   const shots = rowShots; rowShots = [];
   (async () => {
     for (const s of shots) await keepCheck("line", s.shot, entry.page, `${entry.page ? `s. ${entry.page}` : "Line"} · line · “${firstWords(s.text)}” · ${hhmm(Date.now())}`);
+    const why = await rewriteCaps([c]);
+    if (why) docNote(`Kept as is, because ${why}.`, true);
     autoSend();
   })();
   row = ""; rowColour = null;
@@ -681,7 +728,7 @@ function editable(el, c, after) {
     const now = el.innerText.replace(/\s+/g, " ").trim();
     if (now === before) return;
     if (!now) db.captures = db.captures.filter((x) => x.id !== c.id);
-    else { c.text = now; c.html = null; c.uncertain = []; }
+    else { c.text = now; c.html = null; c.uncertain = []; c.rewritten = c.onlyBy = null; }
     save();
     after && after();
   });
@@ -692,7 +739,7 @@ const imageUrls = new Map();   // imageId -> data: URL, for copying and showing
 function imageItem(c, after) {
   const li = document.createElement("li");
   li.className = "picture";
-  li.innerHTML = `<img alt="Picture"><div class="links"><span class="small muted">Picture</span><button data-act="remove">Remove</button></div>`;
+  li.innerHTML = `<img alt="Picture"><div class="links"><button data-act="remove">Remove</button></div>`;
   const img = li.querySelector("img");
   if (imageUrls.has(c.imageId)) img.src = imageUrls.get(c.imageId);
   else getImage(c.imageId).then((b) => { if (!b) return; const r = new FileReader(); r.onload = () => { imageUrls.set(c.imageId, r.result); img.src = r.result; }; r.readAsDataURL(b); });
@@ -705,8 +752,11 @@ function imageItem(c, after) {
 function passageItem(c, toast, after) {
   if (c.kind === "image") return imageItem(c, after);
   const li = document.createElement("li");
-  li.innerHTML = `<div class="quote" contenteditable="true" spellcheck="true" lang="sv">${passageHtml(c)}</div>
-    <div class="links"><span class="mark ${esc(c.colour)}"></span><button data-act="copy">Copy</button><button data-act="remove">Remove</button></div>`;
+  li.dataset.colour = c.colour;
+  const check = c.onlyBy === "ai" ? "Only the AI saw this. Check it against the book." : c.onlyBy === "device" ? "The AI missed this one. Check it against the book." : "";
+  li.innerHTML = `<div class="quote" contenteditable="true" spellcheck="true" lang="sv"><span class="ink">${passageHtml(c)}</span></div>
+    ${c.rewritten ? `<p class="plain"><b>Rewritten:</b> ${esc(c.rewritten)}</p>` : ""}${check ? `<p class="check">${check}</p>` : ""}
+    <div class="links"><button data-act="copy">Copy</button><button data-act="remove">Remove</button></div>`;
   editable(li.querySelector(".quote"), c, after);
   li.querySelector('[data-act="copy"]').addEventListener("click", () => copyCaptures([c], toast));
   const remove = () => {
@@ -741,7 +791,8 @@ function renderSession() {
   const cite = citeOf(activeBook());
   $("resultSource").innerHTML = cite
     ? cite.html
-    : `No book set. <button class="plain" id="addBookInline" style="text-decoration:underline">Add book</button> for the citation.`;
+    : `<button class="link" id="addBookInline">Add the book</button> to get the source above your notes.`;
+  $("resultSource").hidden = $("resultActions").hidden = !session.length;
   const add = $("addBookInline");
   if (add) add.addEventListener("click", () => show("book"));
   $("resultEmpty").hidden = session.length > 0;
@@ -750,8 +801,8 @@ function renderSession() {
     const head = document.createElement("div");
     head.className = "pagehead";
     if (pg.state === "done") {
-      const how = pg.ms ? `<span class="readinfo">${pg.engine === "google" ? "Google" : pg.cloudError ? `Phone, not Google: ${esc(pg.cloudError)}` : pg.engine === "new" ? "New reader" : pg.fellBack ? "Classic (new failed)" : "Classic reader"} · ${(pg.ms / 1000).toFixed(1)} s</span>` : "";
-      head.innerHTML = `<span>Page <input class="page" inputmode="numeric" placeholder="–" aria-label="Page number" value="${esc(pg.page)}"></span>${how}${pictures.has(pg.id) ? '<button class="plain small savepic" style="text-decoration:underline;font-size:13px">Save picture</button>' : ""}`;
+      const how = pg.ms ? `<span class="readinfo">${pg.engine === "ai" ? "AI, " : pg.engine === "google" ? "Google, " : ""}${(pg.ms / 1000).toFixed(1)} s</span>` : "";
+      head.innerHTML = `<span>Page <input class="page" inputmode="numeric" placeholder="–" aria-label="Page number" value="${esc(pg.page)}"></span>${how}${pictures.has(pg.id) ? '<button class="link savepic">Save photo</button>' : ""}`;
       const sp = head.querySelector(".savepic");
       if (sp) sp.addEventListener("click", async () => {
         // The exact picture marqit read, to send along when something came out wrong.
@@ -772,15 +823,12 @@ function renderSession() {
     box.appendChild(head);
     if (pg.state === "failed") { const p = document.createElement("p"); p.className = "failed"; p.textContent = pg.error; box.appendChild(p); continue; }
     if (pg.state !== "done") continue;
+    const missing = [pg.aiMissing && `Read without AI, because ${pg.aiMissing}.`, pg.cloudError && `Read without Google, because: ${pg.cloudError}.`, pg.notRewritten && `Kept as is, because ${pg.notRewritten}.`].filter(Boolean).join(" ");
+    if (missing) { const p = document.createElement("p"); p.className = "check"; p.textContent = missing; box.appendChild(p); }
     const caps = pg.ids.map(capById).filter(Boolean);
-    if (!caps.length) { const p = document.createElement("p"); p.className = "failed"; p.textContent = "No highlights found on this page."; box.appendChild(p); continue; }
+    if (!caps.length) { const p = document.createElement("p"); p.className = "failed"; p.textContent = "No marked lines found on this page."; box.appendChild(p); continue; }
     renderBlocks(box, caps, $("toast"), () => { renderSession(); renderScanBar(); });
   }
-  renderLayout();
-}
-
-function renderLayout() {
-  document.querySelectorAll(".seg button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.layout === db.layout)));
 }
 
 // ---------- fixing an unsure word ----------
@@ -791,7 +839,7 @@ function closeFix() { motion.closeCard($("fix")); fixing = null; }
 
 async function openFix(c, word, after) {
   const info = (unsureAt.get(c.id) || []).find((u) => u.text === word);
-  const opts = info ? info.options : [];
+  const opts = info ? info.options : c.other && c.other[word] ? [c.other[word]] : [];
   $("fixInput").value = word;
   const box = $("fixOptions");
   box.innerHTML = "";
@@ -818,7 +866,7 @@ async function openFix(c, word, after) {
       cv.width = Math.round((x1 - x0) * sc); cv.height = Math.round(img.height * sc);
       const ctx = cv.getContext("2d");
       ctx.drawImage(img, x0, 0, x1 - x0, img.height, 0, 0, cv.width, cv.height);
-      ctx.strokeStyle = "#e0a500"; ctx.lineWidth = 3;
+      ctx.strokeStyle = "#0a0a0a"; ctx.lineWidth = 3;
       ctx.strokeRect((info.x0 - x0) * sc - 4, 4, (info.x1 - info.x0) * sc + 8, cv.height - 8);
     } finally { URL.revokeObjectURL(url); }
   }
@@ -827,7 +875,7 @@ async function openFix(c, word, after) {
       if (val && val !== word) {
         const re = new RegExp(`(^|[^\\p{L}])${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[^\\p{L}])`, "u");
         c.text = c.text.replace(re, `$1${val}`);
-        c.html = null;
+        c.html = null; c.rewritten = null;
       }
       c.uncertain = (c.uncertain || []).filter((u) => u !== word);
       save();
@@ -895,7 +943,7 @@ async function sendToDoc(fromTap = false, again = false) {
   if (!caps.length && !checks.length) {
     if (fromTap) {
       $("toast").textContent = `Already sent. New notes go at the very end of ${docName()}.`;
-      docNote(`Already in ${docName()}, at the end · tap to open`, false, openDoc, 6000);
+      docNote(`Already in ${docName()}, at the end. Tap to open`, false, openDoc, 6000);
     }
     return;
   }
@@ -912,7 +960,7 @@ async function sendToDoc(fromTap = false, again = false) {
     const seen = new Set(again ? [] : db.gdoc.heads || []);
     const paras = [];
     for (const b of books) {
-      const list = caps.filter((c) => c.bookId === b);
+      const list = asChosen(caps.filter((c) => c.bookId === b));
       paras.push(...buildParas(list, (id) => citeOf(db.books.find((x) => x.id === id)), db.layout, { withCitation: again || !db.gdoc.cited[b], seen }));
     }
     // Pictures you added: through your Drive for a moment (see gdocs.js).
@@ -951,12 +999,12 @@ async function sendToDoc(fromTap = false, again = false) {
     $("sendDoc").textContent = "Send to Doc";
     $("toast").textContent = `Added at the end of ${docName()}.`;
     setTimeout(() => { $("toast").textContent = ""; }, 3500);
-    docNote(`Added at the end of ${docName()} ✓ · tap to open`, false, openDoc, 4000);
+    docNote(`Added at the end of ${docName()}. Tap to open`, false, openDoc, 4000);
   } catch (e) {
     console.error(e, e.detail);
     let msg;
     if (e.signin || (e.status === 401 && !e.drive)) { sending = false; askSignIn(); return; }
-    else if (e.status === 404) msg = "Not sent: that Google Doc wasn’t found. Check the link under Book.";
+    else if (e.status === 404) msg = "Not sent: that Google Doc wasn’t found. Check the link in Settings.";
     else if (e.drive && (e.status === 403 || e.status === 401)) msg = "Picture not sent: tap Connect Google again to allow pictures (and turn on the Google Drive API).";
     else if (e.status === 403) msg = "Not sent: Google refused (403). Is the Docs API on, and is the doc yours?";
     else msg = `Not sent to Google Docs (${e.status || e.message}). Tap Send to Doc to try again.`;
@@ -1020,13 +1068,13 @@ function renderGdoc() {
     ? `Writing into ${g.title ? `“${g.title}”` : "your doc"}${signed ? "." : ". Tap Connect Google to send."}`
     : "Paste the link to the Google Doc your notes should go into.";
   // stays tappable: signing in again also allows pictures for older sign-ins
-  $("gdocConnect").textContent = signed ? "Signed in · connect again" : "Connect Google";
+  $("gdocConnect").textContent = signed ? "Signed in. Connect again" : "Connect Google";
 }
 
 // ---------- copying ----------
 
 function buildCopy(caps) {
-  return buildDoc(caps, (bookId) => citeOf(db.books.find((b) => b.id === bookId)), db.layout, (c) => imageUrls.get(c.imageId));
+  return buildDoc(asChosen(caps), (bookId) => citeOf(db.books.find((b) => b.id === bookId)), db.layout, (c) => imageUrls.get(c.imageId));
 }
 
 async function copyCaptures(caps, toast, foot = "") {
@@ -1069,15 +1117,15 @@ function renderNotes() {
   for (const [bookId, cs] of groups) {
     const book = db.books.find((b) => b.id === bookId);
     const g = document.createElement("div");
-    g.className = "group";
+    g.className = "bookgroup";
     const cite = citeOf(book);
-    g.innerHTML = `<h2>${esc(book ? book.title || book.authors || "Book" : "No book")}</h2>${cite ? `<p class="cite serif">${cite.html}</p>` : ""}`;
+    g.innerHTML = `<h2>${esc(book ? book.title || book.authors || "Book" : "No book")}</h2>${cite ? `<p class="cite">${cite.html}</p>` : ""}`;
     const pages = new Map();
     for (const c of cs) { if (!pages.has(c.page)) pages.set(c.page, []); pages.get(c.page).push(c); }
     const keys = [...pages.keys()].sort((a, b) => (parseInt(a, 10) || 1e9) - (parseInt(b, 10) || 1e9));
     for (const k of keys) {
-      const h = document.createElement("h4");
-      h.textContent = k ? `Page ${k}` : "No page";
+      const h = document.createElement("h3"); h.className = "pagehead";
+      h.textContent = k ? `Page ${k}` : "No page number";
       g.appendChild(h);
       renderBlocks(g, pages.get(k), $("toast2"), () => { renderNotes(); renderScanBar(); });
     }
@@ -1088,25 +1136,23 @@ function renderNotes() {
 // ---------- book ----------
 
 function renderBook() {
-  renderGdoc();
-  if (camera && camera.info) {
-    const i = camera.info();
-    $("camInfo").textContent = `Camera: ${i.width}×${i.height}, flash ${i.torch ? "yes" : "no"}, zoom ${i.zoom}${i.label ? `, ${i.label}` : ""}. Version ${$("version").textContent}.${gdocs.why() ? ` Google sign-in: ${gdocs.why()}.` : ""}`;
-  }
   const b = activeBook();
   const f = $("bookForm");
   for (const k of ["title", "authors", "year", "edition", "publisher"]) f.elements[k].value = b ? b[k] || "" : "";
   f.elements.style.value = b ? b.style || "OSCOLA" : "OSCOLA";
   renderBookPreview();
+  $("bookHead").textContent = b ? "Reading now" : "What are you reading?";
+  $("bookListBox").hidden = !db.books.length;
   const ul = $("bookList");
   ul.innerHTML = "";
   for (const bk of db.books) {
     const li = document.createElement("li");
-    li.className = bk.id === db.activeBook ? "active" : "";
-    const n = db.captures.filter((c) => c.bookId === bk.id).length;
-    li.innerHTML = `<button>${esc(bk.title || bk.authors || "Untitled")} <span class="muted small">${n} passage${n === 1 ? "" : "s"}</span></button><button class="del">Delete</button>`;
+      const n = db.captures.filter((c) => c.bookId === bk.id).length;
+    li.innerHTML = `<button>${bk.id === db.activeBook ? '<span class="cur">Reading now</span><br>' : ""}${esc(bk.title || bk.authors || "Not named yet")}<small>${n ? `${n} marked` : "Nothing marked yet"}</small></button><button class="del link">Delete</button>`;
     li.querySelector("button").addEventListener("click", () => { db.activeBook = bk.id; save(); renderBook(); });
-    li.querySelector(".del").addEventListener("click", () => {
+    const del = li.querySelector(".del");
+    del.addEventListener("click", () => {
+      if (!del.dataset.sure) { del.dataset.sure = "1"; del.textContent = "Delete the book?"; return; }
       db.books = db.books.filter((x) => x.id !== bk.id);
       db.captures.forEach((c) => { if (c.bookId === bk.id) c.bookId = null; });
       if (db.activeBook === bk.id) db.activeBook = db.books[0] ? db.books[0].id : null;
@@ -1138,11 +1184,6 @@ function onBookInput() {
 
 $("shutter").addEventListener("click", captureFromCamera);
 $("picBtn").addEventListener("click", captureImage);
-$("menuBtn").addEventListener("click", () => motion.openMenu($("menu")));
-$("menu").addEventListener("click", (e) => {
-  // a tap outside the card closes it; Book, All notes and Read photos close it too
-  if (e.target === $("menu") || e.target.closest("#toBook, #toNotes, #toDoc, #photosBtn")) motion.closeMenu($("menu"));
-});
 $("lineBtn").addEventListener("click", () => { if (mode === "line") commitRow(); setMode(mode === "line" ? "page" : "line"); });
 $("newRow").addEventListener("click", commitRow);
 $("sendDoc").addEventListener("click", () => sendToDoc(true));
@@ -1165,10 +1206,10 @@ $("gdocPhotosRow").addEventListener("click", () => {
 });
 $("gdocAgain").addEventListener("click", () => sendToDoc(true, true));
 $("toDoc").addEventListener("click", () => show("doc"));
-$("docBack").addEventListener("click", () => { renderScanBar(); show("scan"); });
+$("docBack").addEventListener("click", () => show("settings"));
+document.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => show(b.dataset.go)));
 $("gdocConnect").addEventListener("click", () => { save(); gdocs.signIn({ choose: true }); });
 const showReader = () => {
-  $("readerVal").textContent = reader === "new" ? "New" : "Classic";
   $("readerBtn").setAttribute("aria-pressed", String(reader === "new"));
 };
 showReader();
@@ -1216,25 +1257,17 @@ $("torchBtn").addEventListener("click", async () => {
   $("scan").addEventListener("touchend", () => { start = null; });
 }
 
-// Drag the notes drawer down to get back to the camera.
-motion.dragToClose($("result"), $("result").querySelector(".bar"), () => show("scan"));
-
 $("fixCancel").addEventListener("click", closeFix);
 $("fix").addEventListener("click", (e) => { if (e.target === $("fix")) closeFix(); });
 $("fixSave").addEventListener("click", () => { if (fixing) fixing.done($("fixInput").value.trim()); });
 $("queue").addEventListener("click", () => show("result"));
 $("takePhoto").addEventListener("change", (e) => { readFiles(e.target.files); e.target.value = ""; show("result"); });
 $("pickPhotos").addEventListener("change", (e) => { readFiles(e.target.files); e.target.value = ""; });
-$("toNotes").addEventListener("click", () => show("notes"));
-$("toBook").addEventListener("click", () => show("book"));
-$("resultBack").addEventListener("click", () => show("scan"));
 $("newSession").addEventListener("click", () => {
   // Clears this list only; everything stays in Notes.
   session = session.filter((p) => p.state === "reading" || p.state === "waiting");
   renderSession(); renderQueue();
 });
-$("notesBack").addEventListener("click", () => show("scan"));
-$("bookBack").addEventListener("click", () => show("scan"));
 $("bookNew").addEventListener("click", () => { db.activeBook = null; save(); renderBook(); $("bookForm").elements.title.focus(); });
 $("bookForm").addEventListener("input", onBookInput);
 $("bookForm").addEventListener("submit", (e) => { e.preventDefault(); show("scan"); });
@@ -1259,7 +1292,34 @@ $("sharePage").addEventListener("click", async () => {
   if (navigator.share) { try { await navigator.share({ text }); } catch { /* closed */ } }
   else copyCaptures(caps, $("toast"));
 });
-document.querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => { db.layout = b.dataset.layout; save(); renderLayout(); }));
+for (const name of ["layout", "words"]) document.querySelectorAll(`[data-${name}]`).forEach((b) => b.addEventListener("click", () => { db[name] = b.dataset[name]; save(); renderChoices(); }));
+$("aiKey").addEventListener("change", (e) => { db.aiKey = e.target.value.trim(); save(); renderSettings(); });
+
+// First start: a few questions, one at a time. The camera is asked for after them.
+let step = 0;
+function showStep(n) {
+  step = n;
+  document.querySelectorAll("[data-step]").forEach((d) => { d.hidden = Number(d.dataset.step) !== n; });
+  $("setup").hidden = false;
+  $("setup").scrollTop = 0;
+  renderChoices();
+}
+document.querySelectorAll("[data-next]").forEach((b) => b.addEventListener("click", () => showStep(step + 1)));
+document.querySelectorAll("[data-back]").forEach((b) => b.addEventListener("click", () => showStep(step - 1)));
+function endSetup(next) {
+  db.setup = 1; save();
+  $("setup").hidden = true;
+  show(next);
+  if (!camera) initCamera();
+}
+$("setupBook").addEventListener("click", () => endSetup("book"));
+$("setupScan").addEventListener("click", () => endSetup("scan"));
+$("showSetup").addEventListener("click", () => showStep(0));
+// Follows the phone's own light or dark setting.
+const night = matchMedia("(prefers-color-scheme: dark)");
+const applyNight = () => { if (night.matches) document.documentElement.dataset.theme = "dark"; else delete document.documentElement.dataset.theme; };
+night.addEventListener("change", applyNight);
+applyNight();
 document.addEventListener("visibilitychange", () => { if (camera) camera.pause(document.hidden || current !== "scan"); });
 // Choosing photos can look like leaving the app: never sign in under it.
 let picking = false;
@@ -1300,9 +1360,9 @@ else if (!back && gdocs.cloudOn() && !gdocs.visionToken() && gdocs.granted() && 
 if (back && gdocs.cloudOn() && !gdocs.visionToken()) docNote("Google reading is not allowed yet. Tap to sign in and tick every box", true, () => { save(); gdocs.signIn({ consent: true }); });
 $("sendDoc").hidden = !gdocOn();
 
-renderScanBar();
+show("scan");
 setMode(mode);
-initCamera();
+if (db.setup) initCamera(); else showStep(0);
 // Get the reader ready while you find the page, so the first page is as quick
 // as the rest. After the camera, which matters more at launch.
 if (reader === "new" || gdocs.cloudOn()) setTimeout(readerWorker, 800);

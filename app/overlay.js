@@ -3,7 +3,7 @@
 // corners (the marqit "Sökaren" mark) around the highlighted part of the
 // page that turn yellow when it is ready, and nothing else. No tint.
 
-const YELLOW = "#f2c230";
+const YELLOW = "#ffdd00";
 
 export function startOverlay(canvas, video) {
   const ctx = canvas.getContext("2d");
@@ -73,7 +73,7 @@ export function startOverlay(canvas, video) {
       };
       // keep the corners on screen, clear of the top and bottom bars
       t.x0 = Math.max(10, t.x0); t.x1 = Math.min(size.w - 10, t.x1);
-      t.y0 = Math.max(110, t.y0); t.y1 = Math.min(size.h - 130, t.y1);
+      t.y0 = Math.max(120, t.y0); t.y1 = Math.min(size.h - 190, t.y1);
       if (!box) box = { ...t };
       for (const k of ["x0", "x1", "y0", "y1"]) { const d = t[k] - box[k]; box[k] += d * 0.25; if (Math.abs(d) > 0.5) more = true; }
       const L = Math.min(28, (box.x1 - box.x0) / 4, (box.y1 - box.y0) / 3);

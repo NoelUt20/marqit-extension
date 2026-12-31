@@ -1,11 +1,13 @@
 // Everything MarqIt keeps is stored locally in this browser (chrome.storage.local).
-// Nothing is sent anywhere.
+// Nothing is sent anywhere, except page photos and marked text to the AI once a
+// key is added in Settings (see ai.js).
 //
 // sources:  one per tab. { id, fields: { kind, ... }, cited, sections: [{ id, page }] }
 //           `cited` turns true once the source's citation is in the document,
 //           so it is only inserted once. Each section is one grey box.
 // captures: newest first. { id, text, page, sourceId, sectionId, at, colour?, uncertain? }
 //           colour is the highlighter colour when the text came from a photo.
+//           rewritten is the passage in plainer words; text is always the book's own.
 //           html is the text with <b>, <i> and light parts seen in the picture.
 
 const DEFAULTS = {
@@ -14,8 +16,10 @@ const DEFAULTS = {
   captures: [],
   settings: {
     style: "Bluebook",
-    theme: "dark",
-    layout: "running",
+    theme: "light",
+    words: "asis",       // "asis" | "rewritten"
+    aiKey: "",           // AI is on when there is one, see ai.js
+    layout: "bullets",
     autoFormat: true,
     autoInsert: true,
     bridgeOn: false,
@@ -30,6 +34,8 @@ const newSection = (page = "") => ({ id: uid(), page });
 
 export async function load() {
   const data = await chrome.storage.local.get({ ...DEFAULTS, source: null });
+  // Before 0.9 every panel had "dark" saved; it now starts light, like marqit.se.
+  if (!data.settings.words) delete data.settings.theme;
   data.settings = { ...DEFAULTS.settings, ...data.settings };
   // Data from version 0.2 had a single source.
   if (!data.sources.length && data.source) {
@@ -122,7 +128,7 @@ export async function setSectionPage(sourceId, sectionId, page) {
   })));
 }
 
-export async function addCapture({ text, page, source, colour, uncertain, html, isHeading, heading }) {
+export async function addCapture({ text, page, source, colour, uncertain, onlyBy, html, isHeading, heading }) {
   let data = await load();
   let target = active(data);
   // Text from the bridge (or the demo) may say which source it is from.
@@ -152,6 +158,7 @@ export async function addCapture({ text, page, source, colour, uncertain, html, 
   };
   if (colour) capture.colour = colour;
   if (uncertain && uncertain.length) capture.uncertain = uncertain;
+  if (onlyBy) capture.onlyBy = onlyBy;
   if (html) capture.html = html;
   if (isHeading) capture.isHeading = isHeading;
   if (heading && heading.text) capture.heading = heading;
@@ -196,5 +203,5 @@ export function tabTitle(src) {
   if (f.kind === "case" && f.name) return f.name;
   if (f.kind === "book" && (f.title || f.authors)) return f.title || f.authors;
   if (f.kind === "other" && f.text) return f.text;
-  return "New source";
+  return "Not named yet";
 }
